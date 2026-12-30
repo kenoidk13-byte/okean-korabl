@@ -1,0 +1,464 @@
+import * as THREE from 'three';
+
+// ---------------------------------------------------------------------------
+// Shared sky/atmosphere model for dome, ocean reflections and scene lighting.
+// All colors are continuous, non-overlapping C1 piecewise-smoothstep ramps of
+// sun altitude (sunDir.y). A single source of truth drives BOTH the GLSL ramps
+// and the JS palette mirror -> sky, water, fog and lights never drift apart.
+// Knots are sin(sun altitude):
+//   -0.30 deep night | -0.20 end of twilight | -0.12 civil twilight
+//   -0.045 first light / last glow | +0.015 sun on horizon | +0.09 golden hour
+//   +0.26 morning / afternoon | +0.60 full day
+// ---------------------------------------------------------------------------
+const KNOTS = [-0.30, -0.20, -0.12, -0.045, 0.015, 0.09, 0.26, 0.60];
+
+const ZENITH = [
+  [0.0040, 0.0080, 0.0200], // deep night: deep navy, not pitch black
+  [0.0060, 0.0120, 0.0300], // end of twilight
+  [0.0090, 0.0220, 0.0650], // civil twilight: clean blue
+  [0.0160, 0.0380, 0.1100], // twilight peak
+  [0.0220, 0.0600, 0.1750], // sun at horizon
+  [0.0250, 0.0950, 0.2800], // golden hour: clear blue overhead
+  [0.0260, 0.1250, 0.3900], // low day sun
+  [0.0260, 0.1300, 0.4000], // full day: natural marine blue
+];
+
+// Horizon base (anti-solar / neutral azimuth before warm sun glow is added)
+const HORIZON = [
+  [0.0080, 0.0140, 0.0300], // deep night
+  [0.0120, 0.0200, 0.0420], // end of twilight
+  [0.0280, 0.0420, 0.0850], // civil twilight: steel blue
+  [0.0550, 0.0750, 0.1350], // twilight blue, no mauve
+  [0.2800, 0.1900, 0.1450], // dawn/dusk warm peach around sky
+  [0.4000, 0.3100, 0.2500], // golden hour warm haze
+  [0.2900, 0.4700, 0.7500], // morning marine haze
+  [0.3000, 0.4900, 0.7800], // clear marine day haze
+];
+
+// Warm glow toward solar azimuth (clean amber/gold, no pink cast)
+const WARM = [
+  [0.40, 0.07, 0.02],
+  [0.60, 0.11, 0.03],
+  [0.86, 0.20, 0.045],
+  [1.00, 0.34, 0.07],
+  [1.00, 0.50, 0.14],
+  [1.00, 0.66, 0.26],
+  [1.00, 0.80, 0.48],
+  [1.00, 0.92, 0.72],
+];
+
+// Weight of solar warm azimuth glow at horizon
+const WARM_W = [0.0, 0.04, 0.20, 0.56, 0.80, 0.58, 0.18, 0.02];
+
+function smoothstepJS(a, b, x) {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+function rampJS(stops, t) {
+  // Exact non-overlapping smoothstep interpolation between adjacent knots
+  let r = stops[stops.length - 1][0];
+  let g = stops[stops.length - 1][1];
+  let b = stops[stops.length - 1][2];
+  for (let i = stops.length - 2; i >= 0; i--) {
+    const w = 1 - smoothstepJS(KNOTS[i], KNOTS[i + 1], t);
+    const s = stops[i];
+    r = r + (s[0] - r) * w;
+    g = g + (s[1] - g) * w;
+    b = b + (s[2] - b) * w;
+  }
+  return [r, g, b];
+}
+
+export function skyMoonVisJS(sunH, moonY) {
+  return smoothstepJS(0.0, 0.10, moonY) * (1 - smoothstepJS(-0.06, 0.14, sunH));
+}
+
+export function skySunVisJS(sunH) {
+  return smoothstepJS(-0.05, 0.015, sunH);
+}
+
+// JS palette mirror for lights, fog and audio
+export function skyPaletteJS(sunH) {
+  const zenith = rampJS(ZENITH, sunH);
+  const horizon = rampJS(HORIZON, sunH);
+  const warm = rampJS(WARM, sunH);
+  const warmW = (() => {
+    const arr = WARM_W.map((v) => [v, v, v]);
+    return rampJS(arr, sunH)[0];
+  })();
+  return { zenith, horizon, warm, warmW };
+}
+
+function glslRamp(name, stops, isScalar = false) {
+  const fmt = (v) => (isScalar ? `${v.toFixed(4)}` : `vec3(${v.map((x) => x.toFixed(4)).join(',')})`);
+  const last = fmt(stops[stops.length - 1]);
+  const lines = [`vec3 ${name}(float h) {`, `  vec3 c = ${last};`];
+  if (isScalar) {
+    lines[0] = `float ${name}(float h) {`;
+    lines[1] = `  float c = ${last};`;
+  }
+  for (let i = stops.length - 2; i >= 0; i--) {
+    lines.push(`  c = mix(c, ${fmt(stops[i])}, 1.0 - smoothstep(${KNOTS[i].toFixed(4)}, ${KNOTS[i + 1].toFixed(4)}, h));`);
+  }
+  lines.push('  return c;');
+  lines.push('}');
+  return lines.join('\n');
+}
+
+export const SKY_GLSL = /* glsl */ `
+float skyHash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float skyNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = skyHash(i), b = skyHash(i + vec2(1.0, 0.0));
+  float c = skyHash(i + vec2(0.0, 1.0)), d = skyHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float skyFbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++) {
+    v += a * skyNoise(p);
+    p = p * 2.04 + vec2(17.1, 9.2);
+    a *= 0.5;
+  }
+  return v;
+}
+
+// Phase weights kept for simple lighting modulation (smooth, overlapping-free via palette)
+vec4 skyPhases(float sunH) {
+  float day = smoothstep(0.06, 0.32, sunH);
+  float golden = smoothstep(-0.03, 0.04, sunH) * (1.0 - smoothstep(0.07, 0.28, sunH));
+  float twi = smoothstep(-0.20, -0.06, sunH) * (1.0 - smoothstep(-0.03, 0.04, sunH));
+  float night = 1.0 - smoothstep(-0.19, -0.035, sunH);
+  return vec4(day, golden, twi, night);
+}
+
+${glslRamp('skyZenithRamp', ZENITH)}
+${glslRamp('skyHorizonRamp', HORIZON)}
+${glslRamp('skyWarmRamp', WARM)}
+${glslRamp('skyWarmWRamp', WARM_W, true)}
+
+float skyMoonVis(float sunH, float moonY) {
+  return smoothstep(0.0, 0.10, moonY) * (1.0 - smoothstep(-0.06, 0.14, sunH));
+}
+
+vec3 skyHorizonBase(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
+  vec3 d = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-6, 0.0, 0.0));
+  float sunH = sunDir.y;
+  vec3 base = skyHorizonRamp(sunH);
+
+  vec3 sunHDir = normalize(vec3(sunDir.x, 0.0, sunDir.z) + vec3(1e-6, 0.0, 0.0));
+  float sunAz = max(dot(d, sunHDir), 0.0);
+
+  float ww = skyWarmWRamp(sunH) * (0.90 * pow(sunAz, 5.0) + 0.10 * pow(sunAz, 1.6));
+  vec3 col = mix(base, skyWarmRamp(sunH), clamp(ww, 0.0, 1.0));
+
+  vec3 moonHDir = normalize(vec3(moonDir.x, 0.0, moonDir.z) + vec3(1e-6, 0.0, 0.0));
+  float moonAz = max(dot(d, moonHDir), 0.0);
+  float mVis = skyMoonVis(sunH, moonDir.y);
+  col += vec3(0.0025, 0.0045, 0.010) * pow(moonAz, 3.0) * mVis;
+  return col;
+}
+
+// Continuous atmosphere (gradient + haze + tight solar/lunar aureole + Venus belt).
+// For any dir.y <= 0 it equals the pure horizon function (dir.y = 0), so ocean fog
+// at the far rim and sky dome pixels right above the rim are bit-identical.
+vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
+  vec3 dIn = normalize(dir);
+  float up = max(dIn.y, 0.0);
+  vec3 d = normalize(vec3(dIn.x, up, dIn.z) + vec3(0.0, 1e-6, 0.0));
+  float sunH = sunDir.y;
+
+  vec3 h = skyHorizonBase(d, sunDir, moonDir, time);
+  vec3 zenith = skyZenithRamp(sunH);
+
+  // Keep horizon haze and warm glow confined to the lower sky; higher up it is clean blue.
+  float hFactor = pow(1.0 - clamp(up, 0.0, 1.0), 7.5);
+  vec3 col = mix(zenith, h, hFactor);
+  col = mix(col, h, exp(-up * 32.0) * 0.18);
+
+  // Belt of Venus: faint warm band over the anti-solar horizon during civil twilight
+  vec3 sunHDir = normalize(vec3(sunDir.x, 0.0, sunDir.z) + vec3(1e-6, 0.0, 0.0));
+  float antiAz = max(dot(d, -sunHDir), 0.0);
+  float venusAmt = smoothstep(-0.22, -0.10, sunH) * (1.0 - smoothstep(-0.035, 0.05, sunH));
+  float belt = exp(-pow((up - 0.065) / 0.075, 2.0)) * pow(antiAz, 2.0) * venusAmt;
+  col = mix(col, vec3(0.16, 0.095, 0.075), belt * 0.32);
+
+  // Solar aureole: warm outer bloom near sun, tight corona around disc
+  float sunDot = max(dot(d, sunDir), 0.0);
+  float sunVis = smoothstep(-0.09, 0.02, sunH);
+  float lowSun = 1.0 - smoothstep(0.02, 0.28, sunH);
+  col += vec3(0.55, 0.18, 0.035) * pow(sunDot, 40.0) * (0.05 + 0.08 * lowSun) * sunVis;
+  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 260.0) * 0.36 * sunVis;
+  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 3500.0) * 0.95 * sunVis;
+
+  // Lunar halo — strictly synced with moon visibility (fades at dawn, strengthens in dark)
+  float moonVis = skyMoonVis(sunH, moonDir.y);
+  if (moonVis > 0.004) {
+    float moonDot = max(dot(d, moonDir), 0.0);
+    float phaseIllum = clamp(0.5 - 0.5 * dot(normalize(sunDir), normalize(moonDir)), 0.0, 1.0);
+    float haloK = moonVis * (0.35 + 0.65 * phaseIllum);
+    col += vec3(0.0025, 0.0045, 0.0095) * pow(moonDot, 150.0) * haloK;
+    col += vec3(0.024, 0.035, 0.060) * pow(moonDot, 1100.0) * haloK;
+  }
+  return col;
+}
+
+// Spherical point stars: cube-face cell lookup + exact 3D angular distance on sphere.
+// px (pixel footprint from fwidth) is computed in uniform control flow by caller.
+vec3 skyStars(vec3 d, float sunH, float time, float px) {
+  float dark = 1.0 - smoothstep(-0.18, -0.035, sunH);
+  if (dark <= 0.002 || d.y <= 0.015) return vec3(0.0);
+
+  vec3 ad = abs(d);
+  vec2 uv;
+  vec3 axisU, axisV, axisN;
+  if (ad.x >= ad.y && ad.x >= ad.z) {
+    float sx = d.x >= 0.0 ? 1.0 : -1.0;
+    axisN = vec3(sx, 0.0, 0.0); axisU = vec3(0.0, 0.0, 1.0); axisV = vec3(0.0, 1.0, 0.0);
+    uv = vec2(d.z, d.y) / ad.x;
+  } else if (ad.y >= ad.z) {
+    float sy = d.y >= 0.0 ? 1.0 : -1.0;
+    axisN = vec3(0.0, sy, 0.0); axisU = vec3(1.0, 0.0, 0.0); axisV = vec3(0.0, 0.0, 1.0);
+    uv = vec2(d.x, d.z) / ad.y;
+  } else {
+    float sz = d.z >= 0.0 ? 1.0 : -1.0;
+    axisN = vec3(0.0, 0.0, sz); axisU = vec3(1.0, 0.0, 0.0); axisV = vec3(0.0, 1.0, 0.0);
+    uv = vec2(d.x, d.y) / ad.z;
+  }
+
+  const float CELLS = 46.0; // cells per face half-width -> ~65k cells on full sphere
+  vec2 p = uv * CELLS + vec2(11.3, 7.7);
+  vec2 cell = floor(p);
+  float h0 = skyHash(cell + axisN.xy * 13.1 + axisN.z * 29.7);
+  if (h0 > 0.24) return vec3(0.0); // sparse occupancy -> random, non-grid pattern
+
+  float r1 = skyHash(cell + 17.3 + axisN.z * 5.1);
+  float r2 = skyHash(cell + 41.9 + axisN.y * 3.7);
+  float r3 = skyHash(cell + 73.1 + axisN.x * 2.3);
+
+  // Star center kept well inside its cell -> never clipped at cell or cube-face edges
+  vec2 jitter = (vec2(r1, r2) - 0.5) * 0.52;
+  vec2 starUV = (cell - vec2(11.3, 7.7) + 0.5 + jitter) / CELLS;
+  vec3 starDir = normalize(axisN + axisU * starUV.x + axisV * starUV.y);
+  float ang = length(d - starDir);
+  float rPix = ang / px;
+
+  // Power-law brightness: few bright stars, many faint pinpoint stars.
+  // Peak stays below bloom threshold -> crisp ~1 px points, no blobby halos.
+  float mag = pow(r3, 6.0);
+  float core = exp(-rPix * rPix * 4.5);
+  float tw = 0.94 + 0.06 * sin(time * (1.1 + 1.8 * r1) + r2 * 62.8);
+
+  // Color temperature: mostly neutral white, some warm / bluish
+  vec3 tint = mix(vec3(1.0, 0.86, 0.70), vec3(0.82, 0.90, 1.0), smoothstep(0.2, 0.8, fract(r1 * 7.3)));
+  tint = mix(vec3(1.0), tint, 0.55);
+
+  // Atmospheric extinction near horizon (stars vanish near horizon first at dawn)
+  float extinct = smoothstep(0.02, 0.16, d.y) * mix(0.45, 1.0, smoothstep(0.03, 0.28, d.y));
+  float amp = (0.018 + 0.86 * mag) * tw * dark * extinct;
+  return tint * core * amp;
+}
+
+vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) {
+  vec3 d = normalize(dir);
+  float up = max(d.y, 0.0);
+  float sunH = sunDir.y;
+  float night = 1.0 - smoothstep(-0.18, -0.04, sunH);
+
+  vec3 col = skyAtmosphere(d, sunDir, moonDir, time);
+  float px = max(length(fwidth(d)), 0.0005); // uniform control flow derivative
+
+  // Celestial bodies are occluded physically by the ocean surface at the horizon
+  // (sky dome renders first at renderOrder -1000, ocean renders over it).
+  // Crisp glowing sun disc (~2.1 deg angular diameter)
+  if (withBodies) {
+    float sunDot = max(dot(d, sunDir), 0.0);
+    float disk = smoothstep(0.99980, 0.99987, sunDot);
+    float sunVis = smoothstep(-0.06, -0.015, sunH);
+    vec3 sunCore = mix(vec3(4.2, 1.5, 0.45), vec3(5.8, 5.0, 3.8), smoothstep(0.015, 0.30, sunH));
+    col = mix(col, sunCore, disk * sunVis);
+  }
+
+  // Moon disc with physical phase (outward surface normal is p.x*mu + p.y*mv - nz*moonDir)
+  float moonVis = skyMoonVis(sunH, moonDir.y);
+  if (withBodies && moonVis > 0.003) {
+    float moonDot = max(dot(d, moonDir), 0.0);
+    float mdisk = smoothstep(0.999815, 0.999835, moonDot);
+    if (mdisk > 0.001) {
+      vec3 mu = normalize(cross(moonDir, vec3(0.0, 1.0, 0.0)) + vec3(0.01, 0.0, 0.0));
+      vec3 mv = cross(mu, moonDir);
+      vec2 p = vec2(dot(d, mu), dot(d, mv)) / 0.0183;
+      float r2 = min(dot(p, p), 1.0);
+      float nz = sqrt(max(0.0, 1.0 - r2));
+      vec3 lightLocal = vec3(dot(sunDir, mu), dot(sunDir, mv), -dot(sunDir, moonDir));
+      float lit = smoothstep(-0.06, 0.10, dot(vec3(p, nz), lightLocal));
+      float maria = skyFbm(p * 2.6 + vec2(4.2, 1.7));
+      float mottle = skyNoise(p * 9.0 + vec2(2.1, 6.4));
+      vec3 surf = mix(vec3(1.35, 1.42, 1.58), vec3(0.40, 0.46, 0.60), smoothstep(0.35, 0.66, maria));
+      surf *= 0.93 + 0.14 * mottle;
+      float limb = 0.68 + 0.32 * nz;
+      // Low moon turns warmer/creamier through thick atmosphere
+      vec3 lowTint = mix(vec3(1.0, 0.86, 0.70), vec3(1.0), smoothstep(0.06, 0.32, moonDir.y));
+      vec3 moonCol = surf * lowTint * (0.012 + 0.988 * lit) * limb * mix(0.72, 1.0, smoothstep(0.02, 0.22, moonDir.y));
+      col = mix(col, moonCol, mdisk * moonVis);
+    }
+  }
+
+  // Layered clouds tinted continuously by sky palette.
+  // Fade in very gradually above the horizon so no hard cloud band distorts the skyline.
+  float cloud = 0.0;
+  if (up > 0.002) {
+    vec2 uv = d.xz / (up + 0.14) * 0.55 + vec2(time * 0.0035, time * 0.0014);
+    float c1 = skyFbm(uv * 1.6);
+    float c2 = skyFbm(uv * 3.7 + vec2(5.2, 1.3));
+    cloud = smoothstep(0.62, 0.88, c1 * 0.72 + c2 * 0.28);
+    cloud *= smoothstep(0.002, 0.28, up) * (1.0 - smoothstep(0.7, 1.0, up) * 0.35);
+
+    vec3 horC = skyHorizonRamp(sunH);
+    float day = smoothstep(0.05, 0.30, sunH);
+    vec3 darkCloud = mix(horC * 0.20 + vec3(0.008, 0.012, 0.024), vec3(0.055, 0.105, 0.20), day);
+    vec3 lightCloud = mix(horC * 0.55 + vec3(0.055, 0.030, 0.014), vec3(0.72, 0.80, 0.92), day);
+    float sunDot = max(dot(d, sunDir), 0.0);
+    float rim = pow(sunDot, 3.0) * 0.65 + 0.30;
+    vec3 cloudCol = mix(darkCloud, lightCloud, rim);
+    cloudCol += vec3(0.42, 0.16, 0.045) * pow(sunDot, 8.0) * (1.0 - day) * smoothstep(-0.04, 0.04, sunH);
+    // Subtle silver lining toward moon at night
+    cloudCol += vec3(0.010, 0.014, 0.024) * night * skyMoonVis(sunH, moonDir.y) * pow(max(dot(d, moonDir), 0.0), 10.0);
+    col = mix(col, cloudCol, cloud * 0.48);
+  }
+
+  // Stars (night/twilight only, occluded by clouds, fade out smoothly with dawn)
+  if (withBodies) {
+    col += skyStars(d, sunH, time, px) * (1.0 - cloud);
+  }
+
+  return col;
+}
+`;
+
+// Analytic per-pixel ray reconstruction: view direction is computed from the
+// inverse projection matrix and camera rotation in the fragment shader, never
+// interpolated between sphere vertices. This makes the ~2 deg solar/lunar discs
+// and their aureoles perfectly circular at any resolution or tessellation.
+const VERT_ANALYTIC = /* glsl */ `
+varying vec4 vClip;
+void main() {
+  vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vClip = clip;
+  gl_Position = vec4(clip.xy, clip.w, clip.w);
+}
+`;
+
+const FRAG_ANALYTIC = /* glsl */ `
+precision highp float;
+uniform vec3 uSunDir;
+uniform vec3 uMoonDir;
+uniform float uTime;
+uniform mat4 uInvProj;
+uniform mat3 uCamRot;
+varying vec4 vClip;
+${SKY_GLSL}
+void main() {
+  vec2 ndc = vClip.xy / vClip.w;
+  vec4 view = uInvProj * vec4(ndc, 1.0, 1.0);
+  vec3 d = normalize(uCamRot * normalize(view.xyz / view.w));
+  gl_FragColor = vec4(skyColor(d, normalize(uSunDir), uMoonDir, uTime, true), 1.0);
+}
+`;
+
+const VERT_ENV = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = position;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const FRAG_ENV = /* glsl */ `
+precision highp float;
+uniform vec3 uSunDir;
+uniform vec3 uMoonDir;
+uniform float uTime;
+varying vec3 vDir;
+${SKY_GLSL}
+void main() {
+  vec3 d = normalize(vDir);
+  gl_FragColor = vec4(skyColor(d, normalize(uSunDir), uMoonDir, uTime, true), 1.0);
+}
+`;
+
+export function createSky() {
+  const uniforms = {
+    uSunDir: { value: new THREE.Vector3(-0.6, 0.15, 0.78).normalize() },
+    uMoonDir: { value: new THREE.Vector3(0.5, 0.6, -0.6).normalize() },
+    uTime: { value: 0 },
+    uInvProj: { value: new THREE.Matrix4() },
+    uCamRot: { value: new THREE.Matrix3() },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: VERT_ANALYTIC,
+    fragmentShader: FRAG_ANALYTIC,
+    side: THREE.BackSide,
+    depthWrite: false,
+    depthTest: false,
+    fog: false,
+    toneMapped: false,
+  });
+
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -1000;
+
+  const envScene = new THREE.Scene();
+  const envMaterial = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: VERT_ENV,
+    fragmentShader: FRAG_ENV,
+    side: THREE.BackSide,
+    depthWrite: false,
+    depthTest: false,
+    fog: false,
+    toneMapped: false,
+  });
+  const envMesh = new THREE.Mesh(new THREE.SphereGeometry(50, 32, 24), envMaterial);
+  envScene.add(envMesh);
+
+  const camRot = new THREE.Matrix3();
+
+  let pmrem = null;
+  let envTarget = null;
+
+  return {
+    mesh,
+    uniforms,
+    updateCamera(camera) {
+      uniforms.uInvProj.value.copy(camera.projectionMatrixInverse);
+      camRot.setFromMatrix4(camera.matrixWorld);
+      uniforms.uCamRot.value.copy(camRot);
+    },
+    updateEnvironment(renderer) {
+      if (!pmrem) pmrem = new THREE.PMREMGenerator(renderer);
+      const prev = envTarget;
+      envTarget = pmrem.fromScene(envScene, 0.035);
+      if (prev) prev.dispose();
+      return envTarget.texture;
+    },
+    setSunDir(dir) {
+      uniforms.uSunDir.value.copy(dir).normalize();
+    },
+    setMoonDir(dir) {
+      uniforms.uMoonDir.value.copy(dir).normalize();
+    },
+    setTime(t) {
+      uniforms.uTime.value = t;
+    },
+  };
+}

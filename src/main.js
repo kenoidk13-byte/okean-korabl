@@ -1,0 +1,614 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js';
+import { createOcean } from './ocean.js';
+import { createInstancing } from './instancing.js';
+import { createPostFX } from './postfx.js';
+import { createOceanSound } from './sound.js';
+
+const $ = (id) => document.getElementById(id);
+
+function sstep(x, a, b) {
+  const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// Non-overlapping smoothstep interpolation over sorted knots
+function sampleStops(x, xs, cols, out) {
+  const n = xs.length;
+  if (x <= xs[0]) return out.setRGB(cols[0][0], cols[0][1], cols[0][2]);
+  if (x >= xs[n - 1]) return out.setRGB(cols[n - 1][0], cols[n - 1][1], cols[n - 1][2]);
+  for (let i = 0; i < n - 1; i++) {
+    if (x <= xs[i + 1]) {
+      const t = sstep(x, xs[i], xs[i + 1]);
+      return out.setRGB(
+        lerp(cols[i][0], cols[i + 1][0], t),
+        lerp(cols[i][1], cols[i + 1][1], t),
+        lerp(cols[i][2], cols[i + 1][2], t)
+      );
+    }
+  }
+  return out.setRGB(1, 1, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Renderer / scene / camera
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({
+  antialias: false,
+  powerPreference: 'high-performance',
+  stencil: false,
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = false; // open ocean + birds only: no shadow casters
+renderer.info.autoReset = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x6d7c88, 0.0008);
+
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.25, 4200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.055;
+controls.minDistance = 10;
+controls.maxDistance = 220;
+controls.maxPolarAngle = Math.PI * 0.57;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.22;
+
+// ---------------------------------------------------------------------------
+// Lights: separate smooth Sun and Moon directional lights (no handoff jumps)
+// ---------------------------------------------------------------------------
+const sunDir = new THREE.Vector3(0, 0.3, 1).normalize();
+const moonDir = new THREE.Vector3(0, 0.4, -1).normalize();
+const sunColor = new THREE.Color(1.0, 0.7, 0.4);
+const oceanSunColor = new THREE.Color();
+const moonKeyColor = new THREE.Color(0.50, 0.66, 1.0);
+
+const sunLight = new THREE.DirectionalLight(0xffc78a, 3.0);
+sunLight.castShadow = false;
+scene.add(sunLight, sunLight.target);
+
+const moonLight = new THREE.DirectionalLight(0x88aaff, 0.0);
+moonLight.castShadow = false;
+scene.add(moonLight, moonLight.target);
+
+const hemi = new THREE.HemisphereLight(0x8fb6cf, 0x1d2b30, 0.6);
+scene.add(hemi);
+const fill = new THREE.DirectionalLight(0x4a7cb8, 0.2);
+fill.position.set(-25, 20, -30);
+scene.add(fill);
+
+const sky = createSky();
+scene.add(sky.mesh);
+
+// ---------------------------------------------------------------------------
+// World (open ocean — no ship, no rocks, no debris)
+// ---------------------------------------------------------------------------
+const ocean = createOcean({ sunDir, sunColor });
+scene.add(ocean.mesh);
+
+const inst = createInstancing();
+scene.add(inst.group);
+
+const oceanSound = createOceanSound();
+
+const postfx = createPostFX(renderer, scene, camera);
+
+// ---------------------------------------------------------------------------
+// Celestial mechanics (North Atlantic, latitude 41.7° N, spring).
+// World azimuth rotated so sunset happens straight ahead of the default view.
+// ---------------------------------------------------------------------------
+const LAT = THREE.MathUtils.degToRad(41.7);
+const SUN_DEC = THREE.MathUtils.degToRad(10.5);
+const MOON_DEC = THREE.MathUtils.degToRad(-28.0);
+const MOON_HA_OFFSET = 3.011; // moon near meridian (full moon) around 00:30 local
+const H0 = Math.acos(-Math.tan(LAT) * Math.tan(SUN_DEC));
+const SUNRISE_H = 12 - (H0 * 12) / Math.PI;
+const SUNSET_H = 12 + (H0 * 12) / Math.PI;
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
+function celestialLocal(hourAngle, dec, out) {
+  const sinAlt = Math.sin(LAT) * Math.sin(dec) + Math.cos(LAT) * Math.cos(dec) * Math.cos(hourAngle);
+  const U = THREE.MathUtils.clamp(sinAlt, -1, 1);
+  const E = -Math.cos(dec) * Math.sin(hourAngle);
+  const N = Math.sin(dec) * Math.cos(LAT) - Math.cos(dec) * Math.sin(LAT) * Math.cos(hourAngle);
+  return out.set(E, U, -N).normalize();
+}
+
+const WORLD_ROT = (() => {
+  const v = celestialLocal(H0, SUN_DEC, new THREE.Vector3());
+  const phiS = Math.atan2(v.z, v.x);
+  const phiT = Math.atan2(0.774, -0.633);
+  return phiS - phiT;
+})();
+
+function sunAtHour(hour, out) {
+  const H = ((hour - 12) / 12) * Math.PI;
+  return celestialLocal(H, SUN_DEC, out).applyAxisAngle(UP_AXIS, WORLD_ROT).normalize();
+}
+function moonAtHour(hour, out) {
+  const H = ((hour - 12) / 12) * Math.PI;
+  return celestialLocal(H + MOON_HA_OFFSET, MOON_DEC, out).applyAxisAngle(UP_AXIS, WORLD_ROT).normalize();
+}
+function computeCelestials(hour) {
+  sunAtHour(hour, sunDir);
+  moonAtHour(hour, moonDir);
+}
+
+// Smooth solar color vs altitude (red-orange on horizon -> warm gold -> white)
+const SUN_H_XS = [-0.03, 0.015, 0.07, 0.18, 0.45];
+const SUN_H_COLS = [
+  [1.0, 0.27, 0.06],
+  [1.0, 0.43, 0.12],
+  [1.0, 0.61, 0.25],
+  [1.0, 0.80, 0.52],
+  [1.0, 0.96, 0.88],
+];
+
+const foamLightCol = new THREE.Color();
+const _skyTint = new THREE.Color();
+let currentSunH = 0.15;
+
+function applyCelestialLighting() {
+  const sunH = sunDir.y;
+  currentSunH = sunH;
+  const pal = skyPaletteJS(sunH);
+
+  sampleStops(sunH, SUN_H_XS, SUN_H_COLS, sunColor);
+  const sunKeyI = sstep(sunH, -0.025, 0.16) * 3.3;
+  oceanSunColor.copy(sunColor).multiplyScalar(sstep(sunH, -0.03, 0.03));
+
+  sunLight.position.copy(sunDir).multiplyScalar(95);
+  sunLight.color.copy(sunColor);
+  sunLight.intensity = sunKeyI;
+
+  // Lunar illumination fraction (0 = new moon, 1 = full moon)
+  const phaseIllum = THREE.MathUtils.clamp(0.5 - 0.5 * sunDir.dot(moonDir), 0, 1);
+  const moonVis = skyMoonVisJS(sunH, moonDir.y);
+  const nightDark = 1 - sstep(sunH, -0.17, -0.02);
+  const moonStrength = moonVis * nightDark * (0.35 + 0.65 * phaseIllum);
+  const moonKeyI = moonVis * nightDark * phaseIllum * 0.42;
+
+  moonLight.position.copy(moonDir).multiplyScalar(95);
+  moonLight.color.copy(moonKeyColor);
+  moonLight.intensity = moonKeyI;
+
+  // Ambient sky tint follows real sky palette continuously
+  const mixAmt = 0.55;
+  const ar = lerp(pal.zenith[0], pal.horizon[0], mixAmt);
+  const ag = lerp(pal.zenith[1], pal.horizon[1], mixAmt);
+  const ab = lerp(pal.zenith[2], pal.horizon[2], mixAmt);
+  const mx = Math.max(ar, ag, ab, 1e-5);
+  hemi.color.setRGB((ar / mx) * 0.92, (ag / mx) * 0.92, (ab / mx) * 0.92);
+  lerpColorFromArray(hemi.groundColor, [0.015, 0.025, 0.05], [0.13, 0.19, 0.23], sstep(sunH, -0.08, 0.35));
+  hemi.intensity = 0.10 + 0.14 * sstep(sunH, -0.16, -0.02) + 0.72 * sstep(sunH, -0.04, 0.35);
+
+  fill.intensity = 0.02 + 0.24 * sstep(sunH, -0.06, 0.35);
+
+  // Scene fog for birds matches horizon haze continuously
+  scene.fog.color.setRGB(pal.horizon[0], pal.horizon[1], pal.horizon[2]);
+
+  // Exposure and bloom adapt smoothly (no jumps between phases)
+  const dayW = sstep(sunH, -0.08, 0.32);
+  renderer.toneMappingExposure = lerp(1.15, 0.96, dayW);
+  postfx.bloom.strength = state.bloom * lerp(0.72, 0.94, 1 - nightDark);
+  postfx.bloom.threshold = lerp(1.25, 1.45, dayW);
+
+  sky.setSunDir(sunDir);
+  sky.setMoonDir(moonDir);
+
+  // Foam lighting: continuous sky luminance + warm sun tint + faint moonlight
+  const lumH = 0.2126 * pal.horizon[0] + 0.7152 * pal.horizon[1] + 0.0722 * pal.horizon[2];
+  const ambFoam = lumH * 1.75;
+  _skyTint.setRGB(
+    lerp(1.0, pal.horizon[0] / Math.max(mx, 1e-4), 0.25),
+    lerp(1.0, pal.horizon[1] / Math.max(mx, 1e-4), 0.25),
+    lerp(1.0, pal.horizon[2] / Math.max(mx, 1e-4), 0.25)
+  );
+  foamLightCol.setRGB(
+    ambFoam * _skyTint.r + sunColor.r * sunKeyI * 0.13 + 0.028 * moonKeyI,
+    ambFoam * _skyTint.g + sunColor.g * sunKeyI * 0.13 + 0.038 * moonKeyI,
+    ambFoam * _skyTint.b + sunColor.b * sunKeyI * 0.13 + 0.062 * moonKeyI
+  );
+
+  ocean.setSun(sunDir, oceanSunColor);
+  ocean.setLighting({ moonDir, dayFactor: sstep(sunH, -0.06, 0.30), moonStrength, foamLight: foamLightCol });
+  // Birds return to roost around sunset and never fly at night; appear after sunrise
+  inst.setDayActivity(sstep(sunH, -0.015, 0.13));
+}
+
+function lerpColorFromArray(out, a, b, t) {
+  out.setRGB(lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t));
+  return out;
+}
+
+// Throttled PMREM environment regeneration (keeps IBL in sync with sky smoothly)
+let lastEnvSunH = 999, lastEnvMoonY = 999, lastEnvMs = 0, envDebounce = null;
+function refreshEnvironment() {
+  scene.environment = sky.updateEnvironment(renderer);
+  lastEnvSunH = sunDir.y;
+  lastEnvMoonY = moonDir.y;
+  lastEnvMs = performance.now();
+}
+function scheduleEnvRefresh(delay = 120) {
+  clearTimeout(envDebounce);
+  envDebounce = setTimeout(refreshEnvironment, delay);
+}
+
+// ---------------------------------------------------------------------------
+// State & UI
+// ---------------------------------------------------------------------------
+const DAY_LENGTH_SEC = 600; // full 24 h cycle at 1.0x = 10 real minutes (25 s per hour)
+const state = {
+  waveScale: 1.0,
+  bloom: 0.55,
+  hour: 17.85, // start in warm golden hour (17:51); sunset follows shortly at 1x
+  autoCycle: true,
+  cycleSpeed: 1.0,
+  paused: false,
+  autoCamera: true,
+  todScrub: null, // target hour from manual slider (smoothly followed)
+};
+
+// Smooth transitions (work even when simulation is paused; timed by wall clock)
+let timeTween = null; // { from, delta, target, start, dur }
+let camTween = null;  // { fromPos, fromTarget, toPos, toTarget, start, dur }
+
+function formatClock(h) {
+  const totalMin = Math.floor(((h % 24) + 24) % 24 * 60 + 1e-6) % (24 * 60);
+  const hh = Math.floor(totalMin / 60), mm = totalMin % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function phaseName(h) {
+  const sunH = currentSunH;
+  if (sunH < -0.20) return 'ночь';
+  if (sunH < -0.025) return 'сумерки';
+  if (sunH < 0.025) return h > 12 ? 'закат' : 'рассвет';
+  if (sunH < 0.18) return h > 12 ? 'золотой час' : 'утреннее солнце';
+  if (h < 7.6) return 'раннее утро';
+  if (h < 11.5) return 'утро';
+  if (h < 15.5) return 'день';
+  if (h < 17.4) return 'после полудня';
+  return 'предвечерие';
+}
+
+function updateTimeLabels(force = false) {
+  if (!force && labelTimer < 0.08) return;
+  labelTimer = 0;
+  $('tod').value = state.hour.toFixed(2);
+  $('todOut').textContent = formatClock(state.hour);
+  $('phaseOut').textContent = phaseName(state.hour);
+}
+
+function updateCycleChip() {
+  $('cycleChip').classList.toggle('on', state.autoCycle);
+}
+
+function computeFrameTargets(dir) {
+  const d = new THREE.Vector3(dir.x, 0, dir.z);
+  if (d.lengthSq() < 1e-6) d.set(-0.63, 0, 0.77);
+  d.normalize();
+  const alt = Math.asin(THREE.MathUtils.clamp(dir.y, -0.2, 0.8));
+  const pitch = THREE.MathUtils.clamp(alt * 0.22 + 0.025, -0.03, 0.085);
+  return {
+    pos: new THREE.Vector3(-d.x * 58, 13.5, -d.z * 58),
+    target: new THREE.Vector3(d.x * 40, 13.5 + Math.tan(pitch) * 98, d.z * 40),
+  };
+}
+
+function startCameraTween(toPos, toTarget, dur = 2.2) {
+  camTween = {
+    fromPos: camera.position.clone(),
+    fromTarget: controls.target.clone(),
+    toPos: toPos.clone(),
+    toTarget: toTarget.clone(),
+    start: performance.now(),
+    dur,
+  };
+}
+
+function resetCamera(smooth = true) {
+  const toPos = new THREE.Vector3(36, 13.5, -44);
+  const toTarget = new THREE.Vector3(0, 11.4, 0);
+  if (!smooth) {
+    camTween = null;
+    camera.position.copy(toPos);
+    controls.target.copy(toTarget);
+    controls.update();
+  } else {
+    startCameraTween(toPos, toTarget, 1.4);
+  }
+}
+
+// Smooth forward-in-time transition to target hour (sun always moves along its true arc)
+function goToHour(targetHour, frameBody = true, cameraDurMax = 4.0) {
+  targetHour = ((targetHour % 24) + 24) % 24;
+  let delta = ((targetHour - state.hour) % 24 + 24) % 24;
+  if (delta > 23.97) delta = 0;
+  state.todScrub = null;
+  state.autoCycle = false;
+  updateCycleChip();
+
+  if (delta > 0.002) {
+    const dur = THREE.MathUtils.clamp(2.4 + delta * 0.42, 2.8, 6.2);
+    timeTween = { from: state.hour, delta, target: targetHour, start: performance.now(), dur };
+  } else {
+    timeTween = null;
+    state.hour = targetHour;
+    computeCelestials(state.hour);
+    applyCelestialLighting();
+    updateTimeLabels(true);
+  }
+
+  if (frameBody) {
+    const tmpDir = new THREE.Vector3();
+    if (targetHour > 20.5 || targetHour < 5.0) moonAtHour(targetHour, tmpDir);
+    else sunAtHour(targetHour, tmpDir);
+    const ft = computeFrameTargets(tmpDir);
+    startCameraTween(ft.pos, ft.target, Math.min(timeTween ? timeTween.dur : 2.0, cameraDurMax));
+  }
+}
+
+$('tod').addEventListener('input', (e) => {
+  state.todScrub = +e.target.value;
+  state.autoCycle = false;
+  timeTween = null;
+  updateCycleChip();
+});
+
+document.querySelectorAll('.chip[data-tod]').forEach((el) => {
+  el.addEventListener('click', () => {
+    goToHour(+el.dataset.tod, true);
+  });
+});
+
+$('cycleChip').addEventListener('click', () => {
+  state.autoCycle = !state.autoCycle;
+  timeTween = null;
+  state.todScrub = null;
+  updateCycleChip();
+});
+
+$('cycleSpeed').addEventListener('input', (e) => {
+  state.cycleSpeed = +e.target.value;
+  $('cycleSpeedOut').textContent = state.cycleSpeed.toFixed(1) + '×';
+});
+
+$('bloom').addEventListener('input', (e) => {
+  state.bloom = +e.target.value;
+  $('bloomOut').textContent = state.bloom.toFixed(2);
+  applyCelestialLighting();
+});
+$('waves').addEventListener('input', (e) => {
+  state.waveScale = +e.target.value;
+  ocean.setWaveScale(state.waveScale);
+  $('wavesOut').textContent = state.waveScale.toFixed(2);
+});
+
+const INST_SLIDERS = [
+  ['birdCount', 'birdSize', 'birds', 'birdSize'],
+];
+function syncInstCount() {
+  $('inst').textContent = String(inst.getTotalInstances());
+}
+for (const [countId, sizeId, countKey, sizeKey] of INST_SLIDERS) {
+  const cEl = $(countId), sEl = $(sizeId);
+  const apply = () => {
+    inst.setParam(countKey, +cEl.value);
+    inst.setParam(sizeKey, +sEl.value);
+    $(countId + 'Out').textContent = cEl.value;
+    $(sizeId + 'Out').textContent = (+sEl.value).toFixed(2);
+    syncInstCount();
+  };
+  cEl.addEventListener('input', apply);
+  sEl.addEventListener('input', apply);
+}
+syncInstCount();
+
+document.querySelectorAll('.chip[data-sys]').forEach((el) => {
+  el.addEventListener('click', () => {
+    const on = !el.classList.contains('on');
+    el.classList.toggle('on', on);
+    inst.enable(el.dataset.sys, on);
+  });
+});
+
+// Sound controls
+function updateSoundChip() {
+  $('soundChip').classList.toggle('on', oceanSound.state.enabled);
+}
+$('soundChip').addEventListener('click', () => {
+  oceanSound.toggle();
+  updateSoundChip();
+});
+$('soundVol').addEventListener('input', (e) => {
+  const v = +e.target.value;
+  oceanSound.setVolume(v);
+  $('soundVolOut').textContent = Math.round(v * 100) + '%';
+});
+window.addEventListener('pointerdown', () => oceanSound.unlock(), { passive: true });
+window.addEventListener('keydown', () => oceanSound.unlock());
+updateSoundChip();
+
+// Panel collapse / hide
+function setCollapsed(on) {
+  $('hud').classList.toggle('collapsed', on);
+}
+$('foldBtn').addEventListener('click', () => setCollapsed(!$('hud').classList.contains('collapsed')));
+function setHidden(on) {
+  $('hud').classList.toggle('hidden', on);
+  $('fab').classList.toggle('show', on);
+}
+$('fab').addEventListener('click', () => setHidden(false));
+
+$('camBtn').addEventListener('click', () => {
+  state.autoCamera = !state.autoCamera;
+  controls.autoRotate = state.autoCamera;
+  $('camBtn').textContent = state.autoCamera ? 'Камера: авто' : 'Камера: ручная';
+});
+
+$('resetBtn').addEventListener('click', () => resetCamera(true));
+
+// Manual pointer input cancels camera tween immediately
+renderer.domElement.addEventListener('pointerdown', () => { camTween = null; }, { passive: true });
+renderer.domElement.addEventListener('wheel', () => { camTween = null; }, { passive: true });
+
+const TIME_PRESETS = [5.45, 12.5, 18.45, 23.5];
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyH') setHidden(!$('hud').classList.contains('hidden'));
+  if (e.code === 'KeyF') setCollapsed(!$('hud').classList.contains('collapsed'));
+  if (e.code === 'Space') { e.preventDefault(); state.paused = !state.paused; }
+  if (e.code === 'KeyC') $('camBtn').click();
+  if (e.code === 'KeyR') resetCamera(true);
+  if (e.code === 'KeyM') { oceanSound.toggle(); updateSoundChip(); }
+  if (e.code === 'KeyN') {
+    const next = TIME_PRESETS.find((p) => p > state.hour + 0.05) ?? TIME_PRESETS[0];
+    goToHour(next, true);
+  }
+});
+
+window.addEventListener('resize', () => {
+  const w = window.innerWidth, h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  postfx.setSize(w, h);
+});
+
+// ---------------------------------------------------------------------------
+// Initial state & main loop
+// ---------------------------------------------------------------------------
+const anchorPos = new THREE.Vector3(0, 0, 0);
+const clock = new THREE.Clock();
+let simTime = 0;
+let labelTimer = 0;
+let fpsAcc = 0, fpsFrames = 0, lastInstCount = -1;
+
+computeCelestials(state.hour);
+applyCelestialLighting();
+updateTimeLabels(true);
+sky.setTime(0);
+refreshEnvironment();
+resetCamera(false);
+scheduleEnvRefresh(600);
+
+function easeInOutCubic(s) {
+  return s < 0.5 ? 4 * s * s * s : 1 - Math.pow(-2 * s + 2, 3) / 2;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
+  const tweenDt = Math.min(rawDt, 0.5);
+  const nowMs = performance.now();
+  if (!state.paused) simTime += dt;
+  const t = simTime;
+  labelTimer += dt;
+
+  let timeChanged = false;
+  let forceLabels = false;
+
+  // 1. Smooth preset / N-key transition (runs even while paused)
+  if (timeTween) {
+    const s = Math.min((nowMs - timeTween.start) / (timeTween.dur * 1000), 1);
+    const e = easeInOutCubic(s);
+    state.hour = (timeTween.from + timeTween.delta * e) % 24;
+    if (s >= 1) {
+      state.hour = timeTween.target;
+      timeTween = null;
+      forceLabels = true;
+    }
+    timeChanged = true;
+  } else if (state.todScrub !== null) {
+    // 2. Smooth slider follow
+    let diff = ((state.todScrub - state.hour) % 24 + 24) % 24;
+    if (diff > 12) diff -= 24;
+    if (Math.abs(diff) < 0.004) {
+      state.hour = ((state.todScrub % 24) + 24) % 24;
+      state.todScrub = null;
+      forceLabels = true;
+    } else {
+      state.hour = ((state.hour + diff * (1 - Math.exp(-tweenDt * 9))) % 24 + 24) % 24;
+    }
+    timeChanged = true;
+  } else if (state.autoCycle && !state.paused) {
+    // 3. Continuous day/night cycle
+    state.hour = (state.hour + (dt * state.cycleSpeed * 24) / DAY_LENGTH_SEC) % 24;
+    timeChanged = true;
+  }
+
+  if (timeChanged) {
+    computeCelestials(state.hour);
+    applyCelestialLighting();
+    updateTimeLabels(forceLabels || !!timeTween || state.todScrub !== null);
+  }
+
+  // Smooth sky environment updates during any time change (no jumps)
+  if (timeChanged) {
+    if ((Math.abs(sunDir.y - lastEnvSunH) > 0.012 || Math.abs(moonDir.y - lastEnvMoonY) > 0.022) && nowMs - lastEnvMs > 420) {
+      refreshEnvironment();
+    }
+  }
+
+  // Camera transitions
+  if (camTween) {
+    const s = Math.min((nowMs - camTween.start) / (camTween.dur * 1000), 1);
+    const e = easeInOutCubic(s);
+    camera.position.lerpVectors(camTween.fromPos, camTween.toPos, e);
+    controls.target.lerpVectors(camTween.fromTarget, camTween.toTarget, e);
+    camera.lookAt(controls.target);
+    if (s >= 1) camTween = null;
+  } else {
+    controls.update();
+  }
+
+  ocean.setTime(t);
+  sky.setTime(t);
+  sky.mesh.position.copy(camera.position);
+  camera.updateMatrixWorld();
+  sky.updateCamera(camera);
+
+  inst.update(dt, t, camera, anchorPos);
+  const curInst = inst.getTotalInstances();
+  if (curInst !== lastInstCount) { lastInstCount = curInst; syncInstCount(); }
+  const nightF = 1 - sstep(currentSunH, -0.19, -0.035);
+  oceanSound.update(dt, {
+    sunH: currentSunH,
+    dayF: sstep(currentSunH, -0.02, 0.32),
+    nightF,
+    waveScale: state.waveScale,
+  });
+  postfx.update(t);
+  renderer.info.reset();
+  postfx.composer.render();
+
+  // Stats
+  fpsAcc += dt; fpsFrames++;
+  if (fpsAcc >= 0.5) {
+    $('fps').textContent = String(Math.round(fpsFrames / fpsAcc));
+    $('calls').textContent = String(renderer.info.render.calls);
+    $('tris').textContent = (renderer.info.render.triangles / 1000).toFixed(1) + 'k';
+    syncInstCount();
+    fpsAcc = 0; fpsFrames = 0;
+  }
+}
+
+window.__ocean = {
+  state, camera, controls, sunDir, moonDir, postfx, renderer, ocean, sky, inst, oceanSound,
+  goToHour,
+  isTransitioning: () => !!(timeTween || camTween || state.todScrub !== null),
+};
+
+animate();
+requestAnimationFrame(() => {
+  setTimeout(() => $('loader').classList.add('done'), 350);
+});
