@@ -40,7 +40,7 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
   stencil: false,
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -491,6 +491,7 @@ const clock = new THREE.Clock();
 let simTime = 0;
 let labelTimer = 0;
 let fpsAcc = 0, fpsFrames = 0, lastInstCount = -1;
+let lowFpsStreak = 0, qualityCooldown = 4;
 
 computeCelestials(state.hour);
 applyCelestialLighting();
@@ -594,10 +595,25 @@ function animate() {
   // Stats
   fpsAcc += dt; fpsFrames++;
   if (fpsAcc >= 0.5) {
-    $('fps').textContent = String(Math.round(fpsFrames / fpsAcc));
+    const fps = Math.round(fpsFrames / fpsAcc);
+    $('fps').textContent = String(fps);
     $('calls').textContent = String(renderer.info.render.calls);
     $('tris').textContent = (renderer.info.render.triangles / 1000).toFixed(1) + 'k';
     syncInstCount();
+    // Adaptive resolution: if a weak GPU stays below 38 fps, gently step down
+    // render scale once per few seconds (never up, so the view never flickers).
+    qualityCooldown = Math.max(0, qualityCooldown - fpsAcc);
+    if (qualityCooldown === 0) {
+      lowFpsStreak = fps < 38 ? lowFpsStreak + 1 : 0;
+      if (lowFpsStreak >= 4 && renderer.getPixelRatio() > 0.85) {
+        const nextPr = Math.max(0.85, +(renderer.getPixelRatio() - 0.15).toFixed(2));
+        renderer.setPixelRatio(nextPr);
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        postfx.setSize(window.innerWidth, window.innerHeight);
+        lowFpsStreak = 0;
+        qualityCooldown = 4;
+      }
+    }
     fpsAcc = 0; fpsFrames = 0;
   }
 }

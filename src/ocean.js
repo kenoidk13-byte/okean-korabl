@@ -335,15 +335,18 @@ void main() {
   // ---- Natural whitecap foam (no ship wake) ----
   float nFoam = fbm3(vWorldPos.xz * 0.38 + vec2(uTime * 0.16, -uTime * 0.11));
   float nDetail = skyNoise(vWorldPos.xz * 2.4 - vec2(uTime * 0.9, uTime * 0.5));
+  float waveN = vCrest / max(uWaveScale, 0.001);
+  float foamDrive = waveN * 0.22 + vSteep * 0.62 + nFoam * 0.45 - 0.36;
+
+  // Fine cellular bubbles only where foam can actually appear: on most of the
+  // open sea this skips a 9-cell voronoi + fine noise per fragment, unchanged look.
   float bubbleTex = nDetail;
-  if (camDist < 120.0) {
+  if (camDist < 120.0 && (foamDrive > 0.50 || (vSteep > 0.08 && nFoam > 0.32))) {
     float nFine = skyNoise(vWorldPos.xz * 7.5 + vec2(-uTime * 1.7, uTime * 1.1));
     float bubbles = voronoi(vWorldPos.xz * 5.2 - vec2(uTime * 0.4, uTime * 0.25));
     bubbleTex = mix(nFine, smoothstep(0.05, 0.45, bubbles), exp(-camDist * 0.016) * 0.78);
   }
 
-  float waveN = vCrest / max(uWaveScale, 0.001);
-  float foamDrive = waveN * 0.22 + vSteep * 0.62 + nFoam * 0.45 - 0.36;
   float crestFoam = smoothstep(0.52, 0.92, foamDrive);
   crestFoam *= smoothstep(0.28, 0.70, nFoam * 0.50 + nDetail * 0.28 + bubbleTex * 0.22);
   // Dissipating foam lace trailing off crests (advected downwind)

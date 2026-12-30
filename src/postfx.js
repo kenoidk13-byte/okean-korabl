@@ -52,7 +52,7 @@ export function createPostFX(renderer, scene, camera) {
   const pr = renderer.getPixelRatio();
   const rt = new THREE.WebGLRenderTarget(Math.floor(size.x * pr), Math.floor(size.y * pr), {
     type: THREE.HalfFloatType,
-    samples: 4,
+    samples: 0,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
   });
@@ -77,9 +77,8 @@ export function createPostFX(renderer, scene, camera) {
   composer.addPass(grade);
 
   function setSize(w, h) {
+    composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(w, h);
-    const pr = renderer.getPixelRatio();
-    bloom.setSize(Math.floor(w * pr), Math.floor(h * pr));
   }
 
   function update(time) {
