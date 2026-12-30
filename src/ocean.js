@@ -795,13 +795,15 @@ vec3 shadeFarBody(vec3 Pw, vec3 macroN, float crT, float stT, float camD,
   vec3 foamCol = uFoamLight * foamShade + reflection * 0.12;
   col = mix(col, foamCol, foam * 0.88);
 
-  // Real marine haze (~65 km visibility, NOT ~1 km): at the horizon distance the
-  // water already has its own sea tone (from farRough sky average), so the sky -> sea
-  // transition is a single crisp 1-px step exactly at geometric y = 0 (no soft haze
-  // band below the line where the eye misplaces the horizon, and the sun sets INTO it).
+  // Aerial perspective: far sea fades into the exact horizon sky tone as the
+  // view ray approaches y = 0, so there is no dark "water layer" step at the
+  // horizon. Density stays low (long marine visibility), so haze only builds
+  // over the last few kilometres and near water remains clear.
   float fog = clamp(1.0 - exp(-pow(camD * uFogDensity, 2.0)), 0.0, 1.0);
+  vec3 toFrag = Pw - cameraPosition;
+  float down = max(cameraPosition.y, 0.0) / max(length(toFrag.xz), 1.0);
+  fog = mix(1.0, fog, smoothstep(0.0, 0.006, down));
   if (fog > 0.001) {
-    vec3 toFrag = Pw - cameraPosition;
     vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
     col = mix(col, skyAtmosphere(horizDir, L, M, uTime), fog);
   }
@@ -922,13 +924,15 @@ vec3 shadeNearBody(vec3 Pw, vec3 macroN, vec2 microXZ, float crT, float stT, flo
   vec3 foamCol = uFoamLight * foamShade + reflection * 0.12;
   col = mix(col, foamCol, foam * 0.88);
 
-  // Real marine haze (~65 km visibility, NOT ~1 km): at the horizon distance the
-  // water already has its own sea tone (from farRough sky average), so the sky -> sea
-  // transition is a single crisp 1-px step exactly at geometric y = 0 (no soft haze
-  // band below the line where the eye misplaces the horizon, and the sun sets INTO it).
+  // Aerial perspective: far sea fades into the exact horizon sky tone as the
+  // view ray approaches y = 0, so there is no dark "water layer" step at the
+  // horizon. Density stays low (long marine visibility), so haze only builds
+  // over the last few kilometres and near water remains clear.
   float fog = clamp(1.0 - exp(-pow(camD * uFogDensity, 2.0)), 0.0, 1.0);
+  vec3 toFrag = Pw - cameraPosition;
+  float down = max(cameraPosition.y, 0.0) / max(length(toFrag.xz), 1.0);
+  fog = mix(1.0, fog, smoothstep(0.0, 0.006, down));
   if (fog > 0.001) {
-    vec3 toFrag = Pw - cameraPosition;
     vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
     col = mix(col, skyAtmosphere(horizDir, L, M, uTime), fog);
   }
@@ -1159,7 +1163,7 @@ export function createOcean({ sunDir, sunColor }) {
     uMoonDir: { value: new THREE.Vector3(0.4, 0.6, -0.6).normalize() },
     uDayFactor: { value: 1.0 },
     uMoonStrength: { value: 0.0 },
-    uFogDensity: { value: 0.000012 },
+    uFogDensity: { value: 0.0009 },
     uFoamLight: { value: new THREE.Color(0.8, 0.85, 0.9) },
     uCamFwd: { value: new THREE.Vector3(0, 0, -1) },
     uCamRight: { value: new THREE.Vector3(1, 0, 0) },
