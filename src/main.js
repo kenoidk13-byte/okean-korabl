@@ -52,7 +52,7 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x6d7c88, 0.0008);
 
-const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.25, 120000);
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.25, 4200);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.055;
@@ -573,7 +573,6 @@ function animate() {
   sky.mesh.position.copy(camera.position);
   camera.updateMatrixWorld();
   sky.updateCamera(camera);
-  ocean.setCamera(camera, renderer);
 
   inst.update(dt, t, camera, anchorPos);
   const curInst = inst.getTotalInstances();
