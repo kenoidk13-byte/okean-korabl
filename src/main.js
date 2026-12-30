@@ -201,7 +201,7 @@ function applyCelestialLighting() {
   // Boost round corona at low sun so sunset/golden glow is prominent while keeping
   // daytime disc from over-whitening (strength is color-preserving on the disc).
   const lowSunGlow = (1 - sstep(sunH, 0.05, 0.28)) * (1 - nightDark);
-  postfx.bloom.strength = state.bloom * (lerp(0.72, 0.94, 1 - nightDark) + 0.95 * lowSunGlow);
+  postfx.bloom.strength = state.bloom * (lerp(0.55, 0.75, 1 - nightDark) + 0.35 * lowSunGlow);
   postfx.bloom.threshold = lerp(1.05, 1.42, dayW);
 
   sky.setSunDir(sunDir);
@@ -262,11 +262,11 @@ function formatClock(h) {
 
 function phaseName(h) {
   const sunH = currentSunH;
+  const pm = h > 12;
   if (sunH < -0.20) return 'ночь';
-  if (sunH < -0.025) return 'сумерки';
-  if (sunH < 0.025) return h > 12 ? 'закат' : 'рассвет';
-  if (sunH < 0.18) return h > 12 ? 'золотой час' : 'утреннее солнце';
-  if (h < 7.6) return 'раннее утро';
+  if (sunH < -0.025) return pm ? 'сумерки' : 'рассветные сумерки';
+  if (sunH < 0.025) return pm ? 'закат' : 'рассвет';
+  if (sunH < 0.18) return pm ? 'золотой час' : 'раннее утро';
   if (h < 11.5) return 'утро';
   if (h < 15.5) return 'день';
   if (h < 17.4) return 'после полудня';
@@ -614,6 +614,14 @@ function animate() {
 window.__ocean = {
   state, camera, controls, sunDir, moonDir, postfx, renderer, ocean, sky, inst, oceanSound,
   goToHour,
+  setHour(h) {
+    state.hour = ((h % 24) + 24) % 24;
+    timeTween = null;
+    state.todScrub = null;
+    computeCelestials(state.hour);
+    applyCelestialLighting();
+    updateTimeLabels(true);
+  },
   isTransitioning: () => !!(timeTween || camTween || state.todScrub !== null),
 };
 
