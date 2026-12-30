@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
-// Smooth separable Gaussian bloom at quarter resolution.
-// Unlike a few-tap radial-disc kernel, a separable Gaussian is isotropic and
-// continuous in angle around small bright sources (sun, moon, glints), so the
-// halo has no radial spokes or "teeth" — and uses fewer texture fetches.
+// Smooth separable Gaussian bloom across three scales (1/4, 1/8, 1/16 res).
+// Unlike a radial-disc kernel there are no angular spokes or "teeth", and unlike
+// a coarse mip pyramid the halo stays isotropic and round around small sources,
+// with the broad warm spread of a classic multi-mip bloom.
 const QUAD_VERT = /* glsl */ `
 varying vec2 vUv;
 void main() {
@@ -51,12 +51,15 @@ const COMPOSITE_FRAG = /* glsl */ `
 precision highp float;
 uniform sampler2D tDiffuse;
 uniform sampler2D tTight;
+uniform sampler2D tMid;
 uniform sampler2D tWide;
 uniform float uStrength;
 varying vec2 vUv;
 void main() {
   vec3 base = texture2D(tDiffuse, vUv).rgb;
-  vec3 glow = texture2D(tTight, vUv).rgb * 0.68 + texture2D(tWide, vUv).rgb * 0.50;
+  vec3 glow = texture2D(tTight, vUv).rgb * 0.48
+            + texture2D(tMid, vUv).rgb * 0.62
+            + texture2D(tWide, vUv).rgb * 0.72;
   gl_FragColor = vec4(base + glow * uStrength, 1.0);
 }
 `;
@@ -79,7 +82,10 @@ export class CircularBloomPass extends Pass {
     this.rtBright = new THREE.WebGLRenderTarget(1, 1, opts);
     this.rtTemp = new THREE.WebGLRenderTarget(1, 1, opts);
     this.rtTight = new THREE.WebGLRenderTarget(1, 1, opts);
+    this.rtMid = new THREE.WebGLRenderTarget(1, 1, opts);
+    this.rtMidTemp = new THREE.WebGLRenderTarget(1, 1, opts);
     this.rtWide = new THREE.WebGLRenderTarget(1, 1, opts);
+    this.rtWideTemp = new THREE.WebGLRenderTarget(1, 1, opts);
 
     this.brightMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -106,6 +112,7 @@ export class CircularBloomPass extends Pass {
       uniforms: {
         tDiffuse: { value: null },
         tTight: { value: this.rtTight.texture },
+        tMid: { value: this.rtMid.texture },
         tWide: { value: this.rtWide.texture },
         uStrength: { value: strength },
       },
@@ -121,11 +128,20 @@ export class CircularBloomPass extends Pass {
   setSize(width, height) {
     const w4 = Math.max(1, Math.floor(width / 4));
     const h4 = Math.max(1, Math.floor(height / 4));
+    const w8 = Math.max(1, Math.floor(width / 8));
+    const h8 = Math.max(1, Math.floor(height / 8));
+    const w16 = Math.max(1, Math.floor(width / 16));
+    const h16 = Math.max(1, Math.floor(height / 16));
     this.rtBright.setSize(w4, h4);
     this.rtTemp.setSize(w4, h4);
     this.rtTight.setSize(w4, h4);
-    this.rtWide.setSize(w4, h4);
+    this.rtMid.setSize(w8, h8);
+    this.rtMidTemp.setSize(w8, h8);
+    this.rtWide.setSize(w16, h16);
+    this.rtWideTemp.setSize(w16, h16);
     this.w4 = w4; this.h4 = h4;
+    this.w8 = w8; this.h8 = h8;
+    this.w16 = w16; this.h16 = h16;
   }
 
   _blur(renderer, src, dst, dx, dy) {
@@ -139,9 +155,10 @@ export class CircularBloomPass extends Pass {
 
   render(renderer, writeBuffer, readBuffer) {
     const quad = this.fsQuad;
-    const tx = 1 / this.w4, ty = 1 / this.h4;
-    const tightScale = 1.0 + 0.9 * this.radius;
-    const wideScale = 2.6 + 2.2 * this.radius;
+    const tx4 = 1 / this.w4, ty4 = 1 / this.h4;
+    const tx8 = 1 / this.w8, ty8 = 1 / this.h8;
+    const tx16 = 1 / this.w16, ty16 = 1 / this.h16;
+    const k = 1.0 + 0.6 * this.radius;
 
     // 1. Bright pass into quarter-res buffer
     this.brightMat.uniforms.tDiffuse.value = readBuffer.texture;
@@ -151,15 +168,19 @@ export class CircularBloomPass extends Pass {
     renderer.clear();
     quad.render(renderer);
 
-    // 2. Tight round halo: H + V Gaussian
-    this._blur(renderer, this.rtBright, this.rtTemp, tx * tightScale, 0);
-    this._blur(renderer, this.rtTemp, this.rtTight, 0, ty * tightScale);
+    // 2. Tight halo at 1/4 res
+    this._blur(renderer, this.rtBright, this.rtTemp, tx4 * k, 0);
+    this._blur(renderer, this.rtTemp, this.rtTight, 0, ty4 * k);
 
-    // 3. Wide round halo: H + V Gaussian on the tight result
-    this._blur(renderer, this.rtTight, this.rtTemp, tx * wideScale, 0);
-    this._blur(renderer, this.rtTemp, this.rtWide, 0, ty * wideScale);
+    // 3. Mid halo at 1/8 res
+    this._blur(renderer, this.rtTight, this.rtMidTemp, tx8 * k * 1.4, 0);
+    this._blur(renderer, this.rtMidTemp, this.rtMid, 0, ty8 * k * 1.4);
 
-    // 4. Additive composite in linear HDR space
+    // 4. Broad halo at 1/16 res (the wide golden spread around sun/moon)
+    this._blur(renderer, this.rtMid, this.rtWideTemp, tx16 * k * 1.6, 0);
+    this._blur(renderer, this.rtWideTemp, this.rtWide, 0, ty16 * k * 1.6);
+
+    // 5. Additive composite in linear HDR space
     this.compMat.uniforms.tDiffuse.value = readBuffer.texture;
     this.compMat.uniforms.uStrength.value = this.strength;
     quad.material = this.compMat;

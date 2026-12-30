@@ -198,11 +198,8 @@ function applyCelestialLighting() {
   // Exposure and bloom adapt smoothly (no jumps between phases)
   const dayW = sstep(sunH, -0.08, 0.32);
   renderer.toneMappingExposure = lerp(1.15, 0.96, dayW);
-  // Boost round corona at low sun so sunset/golden glow is prominent while keeping
-  // daytime disc from over-whitening (strength is color-preserving on the disc).
-  const lowSunGlow = (1 - sstep(sunH, 0.05, 0.28)) * (1 - nightDark);
-  postfx.bloom.strength = state.bloom * (lerp(0.55, 0.75, 1 - nightDark) + 0.35 * lowSunGlow);
-  postfx.bloom.threshold = lerp(1.05, 1.42, dayW);
+  postfx.bloom.strength = state.bloom * lerp(0.72, 0.94, 1 - nightDark);
+  postfx.bloom.threshold = lerp(1.18, 1.32, dayW);
 
   sky.setSunDir(sunDir);
   sky.setMoonDir(moonDir);
@@ -232,8 +229,18 @@ function lerpColorFromArray(out, a, b, t) {
   return out;
 }
 
-// Birds are lit per-frame by sun/moon/hemisphere/fill lights + horizon fog;
-// no PMREM environment target is rebuilt mid-frame (avoids periodic GPU stalls).
+// Throttled PMREM environment regeneration (keeps IBL in sync with sky smoothly)
+let lastEnvSunH = 999, lastEnvMoonY = 999, lastEnvMs = 0, envDebounce = null;
+function refreshEnvironment() {
+  scene.environment = sky.updateEnvironment(renderer);
+  lastEnvSunH = sunDir.y;
+  lastEnvMoonY = moonDir.y;
+  lastEnvMs = performance.now();
+}
+function scheduleEnvRefresh(delay = 120) {
+  clearTimeout(envDebounce);
+  envDebounce = setTimeout(refreshEnvironment, delay);
+}
 
 // ---------------------------------------------------------------------------
 // State & UI
@@ -241,7 +248,7 @@ function lerpColorFromArray(out, a, b, t) {
 const DAY_LENGTH_SEC = 600; // full 24 h cycle at 1.0x = 10 real minutes (25 s per hour)
 const state = {
   waveScale: 1.0,
-  bloom: 1.0,
+  bloom: 0.78,
   hour: 17.85, // start in warm golden hour (17:51); sunset follows shortly at 1x
   autoCycle: true,
   cycleSpeed: 1.0,
@@ -490,7 +497,9 @@ computeCelestials(state.hour);
 applyCelestialLighting();
 updateTimeLabels(true);
 sky.setTime(0);
+refreshEnvironment();
 resetCamera(false);
+scheduleEnvRefresh(600);
 
 function easeInOutCubic(s) {
   return s < 0.5 ? 4 * s * s * s : 1 - Math.pow(-2 * s + 2, 3) / 2;
@@ -542,8 +551,10 @@ function animate() {
     computeCelestials(state.hour);
     applyCelestialLighting();
     updateTimeLabels(forceLabels || !!timeTween || state.todScrub !== null);
+    if ((Math.abs(sunDir.y - lastEnvSunH) > 0.020 || Math.abs(moonDir.y - lastEnvMoonY) > 0.030) && nowMs - lastEnvMs > 750) {
+      refreshEnvironment();
+    }
   }
-
 
   // Camera transitions
   if (camTween) {
@@ -621,6 +632,7 @@ window.__ocean = {
     computeCelestials(state.hour);
     applyCelestialLighting();
     updateTimeLabels(true);
+    refreshEnvironment();
   },
   isTransitioning: () => !!(timeTween || camTween || state.todScrub !== null),
 };

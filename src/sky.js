@@ -10,7 +10,7 @@ import * as THREE from 'three';
 //   -0.045 first light / last glow | +0.015 sun on horizon | +0.09 golden hour
 //   +0.26 morning / afternoon | +0.60 full day
 // ---------------------------------------------------------------------------
-const KNOTS = [-0.30, -0.20, -0.12, -0.045, 0.015, 0.09, 0.17, 0.26, 0.60];
+const KNOTS = [-0.30, -0.20, -0.12, -0.045, 0.015, 0.09, 0.26, 0.60];
 
 const ZENITH = [
   [0.0040, 0.0080, 0.0200], // deep night: deep navy, not pitch black
@@ -19,22 +19,18 @@ const ZENITH = [
   [0.0160, 0.0380, 0.1100], // twilight peak
   [0.0220, 0.0600, 0.1750], // sun at horizon
   [0.0250, 0.0950, 0.2800], // golden hour: clear blue overhead
-  [0.0260, 0.1100, 0.3350], // low sun: clear blue
   [0.0260, 0.1250, 0.3900], // low day sun
   [0.0260, 0.1300, 0.4000], // full day: natural marine blue
 ];
 
-// Horizon base (anti-solar / neutral azimuth before warm sun glow is added).
-// The 0.09 -> 0.26 transition passes through neutral pale grey-blue, never
-// lavender: blending warm peach straight into marine blue creates a purple band.
+// Horizon base (anti-solar / neutral azimuth before warm sun glow is added)
 const HORIZON = [
   [0.0080, 0.0140, 0.0300], // deep night
   [0.0120, 0.0200, 0.0420], // end of twilight
   [0.0280, 0.0420, 0.0850], // civil twilight: steel blue
   [0.0550, 0.0750, 0.1350], // twilight blue, no mauve
-  [0.2100, 0.1600, 0.1450], // dawn/dusk warm haze (softer rise from twilight)
-  [0.4000, 0.3100, 0.2400], // golden hour warm haze
-  [0.3800, 0.4100, 0.4400], // neutral pale horizon (no purple between gold and blue)
+  [0.2800, 0.1900, 0.1450], // dawn/dusk warm peach around sky
+  [0.4000, 0.3100, 0.2500], // golden hour warm haze
   [0.2900, 0.4700, 0.7500], // morning marine haze
   [0.3000, 0.4900, 0.7800], // clear marine day haze
 ];
@@ -45,15 +41,14 @@ const WARM = [
   [0.60, 0.11, 0.03],
   [0.86, 0.20, 0.045],
   [1.00, 0.34, 0.07],
-  [1.00, 0.46, 0.15],
+  [1.00, 0.50, 0.14],
   [1.00, 0.66, 0.26],
-  [1.00, 0.74, 0.38],
   [1.00, 0.80, 0.48],
   [1.00, 0.92, 0.72],
 ];
 
 // Weight of solar warm azimuth glow at horizon
-const WARM_W = [0.0, 0.04, 0.20, 0.56, 0.72, 0.58, 0.38, 0.18, 0.02];
+const WARM_W = [0.0, 0.04, 0.20, 0.56, 0.80, 0.58, 0.18, 0.02];
 
 function smoothstepJS(a, b, x) {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -200,15 +195,14 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   // disc sets, leaving the bright disc cleanly separated above the sea line.
   float sunDot = max(dot(dIn, sunDir), 0.0);
   float sunVis = smoothstep(-0.09, 0.02, sunH);
-  float glareVis = smoothstep(-0.035, 0.005, sunH);
   float lowSun = 1.0 - smoothstep(0.02, 0.28, sunH);
-  float tightK = mix(0.10, 0.36, smoothstep(0.02, 0.22, sunH));
-  float midK = mix(0.09, 0.20, smoothstep(0.02, 0.22, sunH));
-  vec3 tightTint = mix(vec3(1.0, 0.42, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.30, sunH));
-  vec3 midTint = mix(vec3(1.0, 0.34, 0.06), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH));
   col += vec3(0.55, 0.18, 0.035) * pow(sunDot, 40.0) * (0.05 + 0.08 * lowSun) * sunVis;
-  col += midTint * pow(sunDot, 260.0) * midK * glareVis;
-  col += tightTint * pow(sunDot, 6000.0) * tightK * glareVis;
+  // Broad warm sky glow toward the sun (replaces the wide golden spread that
+  // a large bloated solar disc used to feed into bloom, with a physical disc).
+  col += mix(vec3(1.0, 0.38, 0.10), vec3(1.0, 0.82, 0.55), smoothstep(0.04, 0.32, sunH))
+       * pow(sunDot, 18.0) * 0.145 * sunVis;
+  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.62 * sunVis;
+  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 1.4 * sunVis;
 
   // Lunar halo — strictly synced with moon visibility (fades at dawn, strengthens in dark)
   float moonVis = skyMoonVis(sunH, moonDir.y);
@@ -274,7 +268,7 @@ vec3 skyStars(vec3 d, float sunH, float time, float px) {
 
   // Atmospheric extinction near horizon (stars vanish near horizon first at dawn)
   float extinct = smoothstep(0.02, 0.16, d.y) * mix(0.45, 1.0, smoothstep(0.03, 0.28, d.y));
-  float amp = (0.008 + 0.28 * mag) * tw * dark * extinct;
+  float amp = (0.018 + 0.86 * mag) * tw * dark * extinct;
   return tint * core * amp;
 }
 
@@ -297,13 +291,8 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     vec3 sUp = cross(sunDir, sRight);
     float rAng = length(vec2(dot(d, sRight), dot(d, sUp) / squash));
     float disk = 1.0 - smoothstep(0.00465 - px * 0.75, 0.00465 + px * 0.75, rAng);
-    // Pre-compensated for ACES input-matrix crosstalk and bloom lift:
-    // saturated red-orange at the sea line -> deep gold -> warm gold -> daylight gold.
-    vec3 sunCore = mix(vec3(1.02, 0.078, 0.0036), vec3(1.234, 0.101, 0.0049), smoothstep(-0.03, -0.004, sunH));
-    sunCore = mix(sunCore, vec3(1.589, 0.149, 0.0027), smoothstep(-0.004, 0.018, sunH));
-    sunCore = mix(sunCore, vec3(2.275, 0.233, 0.0094), smoothstep(0.018, 0.06, sunH));
-    sunCore = mix(sunCore, vec3(4.470, 0.489, 0.0516), smoothstep(0.06, 0.20, sunH));
-    sunCore = mix(sunCore, vec3(14.88, 0.992, 0.0197), smoothstep(0.20, 0.50, sunH));
+    // Warm golden sun disc: orange at the sea line -> bright golden-white aloft.
+    vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH));
     col = mix(col, sunCore, disk);
   }
 
@@ -323,8 +312,7 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
       float lit = smoothstep(-0.06, 0.10, dot(vec3(p, nz), lightLocal));
       float maria = skyFbm(p * 2.6 + vec2(4.2, 1.7));
       float mottle = skyNoise(p * 9.0 + vec2(2.1, 6.4));
-      // Below bloom threshold: a crisp silver moon, not a bloated glowing orb.
-      vec3 surf = mix(vec3(0.88, 0.90, 0.98), vec3(0.42, 0.46, 0.56), smoothstep(0.35, 0.66, maria));
+      vec3 surf = mix(vec3(1.35, 1.42, 1.58), vec3(0.40, 0.46, 0.60), smoothstep(0.35, 0.66, maria));
       surf *= 0.93 + 0.14 * mottle;
       float limb = 0.68 + 0.32 * nz;
       // Low moon turns warmer/creamier through thick atmosphere
