@@ -211,6 +211,7 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
     float phaseIllum = clamp(0.5 - 0.5 * dot(normalize(sunDir), normalize(moonDir)), 0.0, 1.0);
     float haloK = moonVis * (0.35 + 0.65 * phaseIllum);
     col += vec3(0.0025, 0.0045, 0.0095) * pow(moonDot, 150.0) * haloK;
+    col += vec3(0.014, 0.021, 0.036) * pow(moonDot, 420.0) * haloK;
     col += vec3(0.024, 0.035, 0.060) * pow(moonDot, 1100.0) * haloK;
   }
   return col;
