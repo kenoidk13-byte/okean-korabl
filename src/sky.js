@@ -200,7 +200,7 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   // Broad warm sky glow toward the sun (replaces the wide golden spread that
   // a large bloated solar disc used to feed into bloom, with a physical disc).
   col += mix(vec3(1.0, 0.38, 0.10), vec3(1.0, 0.82, 0.55), smoothstep(0.04, 0.32, sunH))
-       * pow(sunDot, 18.0) * 0.145 * sunVis;
+       * pow(sunDot, 18.0) * 0.095 * sunVis;
   col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.62 * sunVis;
   col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 1.4 * sunVis;
 
@@ -283,29 +283,33 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
 
   // Celestial bodies are occluded physically by the ocean surface at the horizon
   // (sky renders after opaque ocean with depth = far plane).
-  // Physical angular radii: Sun 0.00465 rad (0.53 deg), Moon 0.00452 rad (0.52 deg).
-  // Slight refraction flattening near the horizon; sea line cuts the disc from below.
+  // Stylized ~2.1 deg angular diameter discs, as in the reference time-of-day
+  // cycle. Analytic per-pixel edge (px = pixel footprint) keeps them perfectly
+  // round with no jagged "teeth"; slight refraction flattening near the horizon.
   if (withBodies) {
+    const float SUN_R = 0.0240;
     float squash = mix(1.0, 0.90, exp(-max(sunH, 0.0) * 30.0));
     vec3 sRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir) + vec3(1e-5, 0.0, 0.0));
     vec3 sUp = cross(sunDir, sRight);
     float rAng = length(vec2(dot(d, sRight), dot(d, sUp) / squash));
-    float disk = 1.0 - smoothstep(0.00465 - px * 0.75, 0.00465 + px * 0.75, rAng);
+    float disk = 1.0 - smoothstep(SUN_R - px * 0.75, SUN_R + px * 0.75, rAng);
+    float discVis = smoothstep(-0.045, -0.005, sunH);
     // Warm golden sun disc: orange at the sea line -> bright golden-white aloft.
     vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH));
-    col = mix(col, sunCore, disk);
+    col = mix(col, sunCore, disk * discVis);
   }
 
   // Moon disc with physical phase (outward surface normal is p.x*mu + p.y*mv - nz*moonDir)
   float moonVis = skyMoonVis(sunH, moonDir.y);
   if (withBodies && moonVis > 0.003) {
+    const float MOON_R = 0.0183;
     vec3 mu = normalize(cross(moonDir, vec3(0.0, 1.0, 0.0)) + vec3(0.01, 0.0, 0.0));
     vec3 mv = cross(mu, moonDir);
     vec2 mp = vec2(dot(d, mu), dot(d, mv));
     float mr = length(mp);
-    float mdisk = 1.0 - smoothstep(0.00452 - px * 0.75, 0.00452 + px * 0.75, mr);
+    float mdisk = 1.0 - smoothstep(MOON_R - px * 0.75, MOON_R + px * 0.75, mr);
     if (mdisk > 0.001) {
-      vec2 p = mp / 0.00452;
+      vec2 p = mp / MOON_R;
       float r2 = min(dot(p, p), 1.0);
       float nz = sqrt(max(0.0, 1.0 - r2));
       vec3 lightLocal = vec3(dot(sunDir, mu), dot(sunDir, mv), -dot(sunDir, moonDir));
@@ -356,8 +360,8 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
 
 // Analytic per-pixel ray reconstruction: view direction is computed from the
 // inverse projection matrix and camera rotation in the fragment shader, never
-// interpolated between sphere vertices. This makes the ~0.5 deg solar/lunar discs
-// and their aureoles perfectly circular at any resolution or tessellation.
+// interpolated between sphere vertices. This makes the solar/lunar discs and
+// their aureoles perfectly circular at any resolution or tessellation.
 const VERT_ANALYTIC = /* glsl */ `
 varying vec4 vClip;
 void main() {
