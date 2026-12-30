@@ -166,8 +166,8 @@ vec3 skyHorizonBase(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
 }
 
 // Continuous atmosphere (gradient + haze + tight solar/lunar aureole + Venus belt).
-// For any dir.y <= 0 it equals the pure horizon function (dir.y = 0), so ocean fog
-// at the far rim and sky dome pixels right above the rim are bit-identical.
+// C0-continuous in dir everywhere (including across dir.y = 0), so ocean fog along
+// the view ray and sky dome pixels right above the far rim are identical.
 vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   vec3 dIn = normalize(dir);
   float up = max(dIn.y, 0.0);
@@ -189,18 +189,26 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   float belt = exp(-pow((up - 0.065) / 0.075, 2.0)) * pow(antiAz, 2.0) * venusAmt;
   col = mix(col, vec3(0.16, 0.095, 0.075), belt * 0.32);
 
-  // Solar aureole: warm outer bloom near sun, tight corona around disc
-  float sunDot = max(dot(d, sunDir), 0.0);
+  // Solar aureole: angular distance to the TRUE (unclamped) ray direction, so the
+  // corona follows the sun down behind the sea instead of sticking to y = 0.
+  // Near the horizon its tight core is warm amber and extinguishes as the solar
+  // disc sets, leaving the bright disc cleanly separated above the sea line.
+  float sunDot = max(dot(dIn, sunDir), 0.0);
   float sunVis = smoothstep(-0.09, 0.02, sunH);
+  float glareVis = smoothstep(-0.035, 0.005, sunH);
   float lowSun = 1.0 - smoothstep(0.02, 0.28, sunH);
+  float tightK = mix(0.20, 0.95, smoothstep(0.02, 0.22, sunH));
+  float midK = mix(0.16, 0.36, smoothstep(0.02, 0.22, sunH));
+  vec3 tightTint = mix(vec3(1.0, 0.42, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.30, sunH));
+  vec3 midTint = mix(vec3(1.0, 0.34, 0.06), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH));
   col += vec3(0.55, 0.18, 0.035) * pow(sunDot, 40.0) * (0.05 + 0.08 * lowSun) * sunVis;
-  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 260.0) * 0.36 * sunVis;
-  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 3500.0) * 0.95 * sunVis;
+  col += midTint * pow(sunDot, 260.0) * midK * glareVis;
+  col += tightTint * pow(sunDot, 3500.0) * tightK * glareVis;
 
   // Lunar halo — strictly synced with moon visibility (fades at dawn, strengthens in dark)
   float moonVis = skyMoonVis(sunH, moonDir.y);
   if (moonVis > 0.004) {
-    float moonDot = max(dot(d, moonDir), 0.0);
+    float moonDot = max(dot(dIn, moonDir), 0.0);
     float phaseIllum = clamp(0.5 - 0.5 * dot(normalize(sunDir), normalize(moonDir)), 0.0, 1.0);
     float haloK = moonVis * (0.35 + 0.65 * phaseIllum);
     col += vec3(0.0025, 0.0045, 0.0095) * pow(moonDot, 150.0) * haloK;
@@ -276,13 +284,23 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
 
   // Celestial bodies are occluded physically by the ocean surface at the horizon
   // (sky dome renders first at renderOrder -1000, ocean renders over it).
-  // Crisp glowing sun disc (~2.1 deg angular diameter)
+  // Sun disc: ~2.1 deg diameter, slight refraction flattening near the horizon and
+  // natural atmospheric reddening/dimming as it sinks. Never faded in mid-air:
+  // the sea line cuts it from below, top limb last.
   if (withBodies) {
-    float sunDot = max(dot(d, sunDir), 0.0);
-    float disk = smoothstep(0.99980, 0.99987, sunDot);
-    float sunVis = smoothstep(-0.06, -0.015, sunH);
-    vec3 sunCore = mix(vec3(4.2, 1.5, 0.45), vec3(5.8, 5.0, 3.8), smoothstep(0.015, 0.30, sunH));
-    col = mix(col, sunCore, disk * sunVis);
+    float squash = mix(1.0, 0.88, exp(-max(sunH, 0.0) * 30.0));
+    vec3 sRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir) + vec3(1e-5, 0.0, 0.0));
+    vec3 sUp = cross(sunDir, sRight);
+    float rAng = length(vec2(dot(d, sRight), dot(d, sUp) / squash));
+    float disk = 1.0 - smoothstep(0.0186 - px * 0.75, 0.0186 + px * 0.75, rAng);
+    // Pre-compensated for ACES input-matrix crosstalk and CircularBloomPass lift:
+    // saturated red-orange at the sea line -> deep gold -> warm gold -> daylight gold.
+    vec3 sunCore = mix(vec3(1.02, 0.078, 0.0036), vec3(1.234, 0.101, 0.0049), smoothstep(-0.03, -0.004, sunH));
+    sunCore = mix(sunCore, vec3(1.589, 0.149, 0.0027), smoothstep(-0.004, 0.018, sunH));
+    sunCore = mix(sunCore, vec3(2.275, 0.233, 0.0094), smoothstep(0.018, 0.06, sunH));
+    sunCore = mix(sunCore, vec3(4.470, 0.489, 0.0516), smoothstep(0.06, 0.20, sunH));
+    sunCore = mix(sunCore, vec3(14.88, 0.992, 0.0197), smoothstep(0.20, 0.50, sunH));
+    col = mix(col, sunCore, disk);
   }
 
   // Moon disc with physical phase (outward surface normal is p.x*mu + p.y*mv - nz*moonDir)
@@ -313,12 +331,12 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
   // Layered clouds tinted continuously by sky palette.
   // Fade in very gradually above the horizon so no hard cloud band distorts the skyline.
   float cloud = 0.0;
-  if (up > 0.002) {
+  float cw = smoothstep(0.002, 0.28, up) * (1.0 - smoothstep(0.7, 1.0, up) * 0.35);
+  if (cw > 0.002) {
     vec2 uv = d.xz / (up + 0.14) * 0.55 + vec2(time * 0.0035, time * 0.0014);
     float c1 = skyFbm(uv * 1.6);
     float c2 = skyFbm(uv * 3.7 + vec2(5.2, 1.3));
-    cloud = smoothstep(0.62, 0.88, c1 * 0.72 + c2 * 0.28);
-    cloud *= smoothstep(0.002, 0.28, up) * (1.0 - smoothstep(0.7, 1.0, up) * 0.35);
+    cloud = smoothstep(0.62, 0.88, c1 * 0.72 + c2 * 0.28) * cw;
 
     vec3 horC = skyHorizonRamp(sunH);
     float day = smoothstep(0.05, 0.30, sunH);
@@ -408,14 +426,16 @@ export function createSky() {
     fragmentShader: FRAG_ANALYTIC,
     side: THREE.BackSide,
     depthWrite: false,
-    depthTest: false,
+    depthTest: true,
     fog: false,
     toneMapped: false,
   });
 
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), material);
   mesh.frustumCulled = false;
-  mesh.renderOrder = -1000;
+  // Draw sky AFTER opaque ocean/birds: gl_Position.z == w (far plane) so early-Z
+  // rejects sky fragments hidden behind sea, saving half the atmosphere cost.
+  mesh.renderOrder = 10;
 
   const envScene = new THREE.Scene();
   const envMaterial = new THREE.ShaderMaterial({

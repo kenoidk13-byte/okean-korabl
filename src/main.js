@@ -52,7 +52,7 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x6d7c88, 0.0008);
 
-const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.25, 4200);
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.25, 120000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.055;
@@ -198,8 +198,11 @@ function applyCelestialLighting() {
   // Exposure and bloom adapt smoothly (no jumps between phases)
   const dayW = sstep(sunH, -0.08, 0.32);
   renderer.toneMappingExposure = lerp(1.15, 0.96, dayW);
-  postfx.bloom.strength = state.bloom * lerp(0.72, 0.94, 1 - nightDark);
-  postfx.bloom.threshold = lerp(1.25, 1.45, dayW);
+  // Boost round corona at low sun so sunset/golden glow is prominent while keeping
+  // daytime disc from over-whitening (strength is color-preserving on the disc).
+  const lowSunGlow = (1 - sstep(sunH, 0.05, 0.28)) * (1 - nightDark);
+  postfx.bloom.strength = state.bloom * (lerp(0.72, 0.94, 1 - nightDark) + 0.95 * lowSunGlow);
+  postfx.bloom.threshold = lerp(1.05, 1.42, dayW);
 
   sky.setSunDir(sunDir);
   sky.setMoonDir(moonDir);
@@ -229,18 +232,8 @@ function lerpColorFromArray(out, a, b, t) {
   return out;
 }
 
-// Throttled PMREM environment regeneration (keeps IBL in sync with sky smoothly)
-let lastEnvSunH = 999, lastEnvMoonY = 999, lastEnvMs = 0, envDebounce = null;
-function refreshEnvironment() {
-  scene.environment = sky.updateEnvironment(renderer);
-  lastEnvSunH = sunDir.y;
-  lastEnvMoonY = moonDir.y;
-  lastEnvMs = performance.now();
-}
-function scheduleEnvRefresh(delay = 120) {
-  clearTimeout(envDebounce);
-  envDebounce = setTimeout(refreshEnvironment, delay);
-}
+// Birds are lit per-frame by sun/moon/hemisphere/fill lights + horizon fog;
+// no PMREM environment target is rebuilt mid-frame (avoids periodic GPU stalls).
 
 // ---------------------------------------------------------------------------
 // State & UI
@@ -248,7 +241,7 @@ function scheduleEnvRefresh(delay = 120) {
 const DAY_LENGTH_SEC = 600; // full 24 h cycle at 1.0x = 10 real minutes (25 s per hour)
 const state = {
   waveScale: 1.0,
-  bloom: 0.55,
+  bloom: 1.0,
   hour: 17.85, // start in warm golden hour (17:51); sunset follows shortly at 1x
   autoCycle: true,
   cycleSpeed: 1.0,
@@ -491,15 +484,13 @@ const clock = new THREE.Clock();
 let simTime = 0;
 let labelTimer = 0;
 let fpsAcc = 0, fpsFrames = 0, lastInstCount = -1;
-let lowFpsStreak = 0, qualityCooldown = 4;
+let lowFpsStreak = 0, qualityCooldown = 4, slowFrames = 0;
 
 computeCelestials(state.hour);
 applyCelestialLighting();
 updateTimeLabels(true);
 sky.setTime(0);
-refreshEnvironment();
 resetCamera(false);
-scheduleEnvRefresh(600);
 
 function easeInOutCubic(s) {
   return s < 0.5 ? 4 * s * s * s : 1 - Math.pow(-2 * s + 2, 3) / 2;
@@ -553,12 +544,6 @@ function animate() {
     updateTimeLabels(forceLabels || !!timeTween || state.todScrub !== null);
   }
 
-  // Smooth sky environment updates during any time change (no jumps)
-  if (timeChanged) {
-    if ((Math.abs(sunDir.y - lastEnvSunH) > 0.012 || Math.abs(moonDir.y - lastEnvMoonY) > 0.022) && nowMs - lastEnvMs > 420) {
-      refreshEnvironment();
-    }
-  }
 
   // Camera transitions
   if (camTween) {
@@ -577,6 +562,7 @@ function animate() {
   sky.mesh.position.copy(camera.position);
   camera.updateMatrixWorld();
   sky.updateCamera(camera);
+  ocean.setCamera(camera, renderer);
 
   inst.update(dt, t, camera, anchorPos);
   const curInst = inst.getTotalInstances();
@@ -592,29 +578,36 @@ function animate() {
   renderer.info.reset();
   postfx.composer.render();
 
-  // Stats
-  fpsAcc += dt; fpsFrames++;
+  // Stats (use real elapsed time, not clamped physics dt, so FPS is truthful)
+  fpsAcc += Math.min(rawDt, 0.25); fpsFrames++;
+  if (rawDt > 0.0205 && rawDt < 0.2) slowFrames++;
   if (fpsAcc >= 0.5) {
     const fps = Math.round(fpsFrames / fpsAcc);
     $('fps').textContent = String(fps);
     $('calls').textContent = String(renderer.info.render.calls);
     $('tris').textContent = (renderer.info.render.triangles / 1000).toFixed(1) + 'k';
     syncInstCount();
-    // Adaptive resolution: if a weak GPU stays below 38 fps, gently step down
-    // render scale once per few seconds (never up, so the view never flickers).
+    // Adaptive quality: first drop HDR MSAA on sustained low FPS, then gently
+    // lower render scale (never up, so the view never flickers). FXAA always stays.
     qualityCooldown = Math.max(0, qualityCooldown - fpsAcc);
     if (qualityCooldown === 0) {
-      lowFpsStreak = fps < 38 ? lowFpsStreak + 1 : 0;
-      if (lowFpsStreak >= 4 && renderer.getPixelRatio() > 0.85) {
-        const nextPr = Math.max(0.85, +(renderer.getPixelRatio() - 0.15).toFixed(2));
-        renderer.setPixelRatio(nextPr);
-        renderer.setSize(window.innerWidth, window.innerHeight);
-        postfx.setSize(window.innerWidth, window.innerHeight);
+      lowFpsStreak = (fps < 56 || slowFrames >= 3) ? lowFpsStreak + 1 : 0;
+      if (fps < 54 || slowFrames >= 4 || lowFpsStreak >= 2) {
+        if (postfx.samples > 2) {
+          postfx.setSamples(2);
+        } else if (postfx.samples > 0) {
+          postfx.setSamples(0);
+        } else if (renderer.getPixelRatio() > 0.85) {
+          const nextPr = Math.max(0.85, +(renderer.getPixelRatio() - 0.15).toFixed(2));
+          renderer.setPixelRatio(nextPr);
+          renderer.setSize(window.innerWidth, window.innerHeight);
+          postfx.setSize(window.innerWidth, window.innerHeight);
+        }
         lowFpsStreak = 0;
-        qualityCooldown = 4;
+        qualityCooldown = 2.0;
       }
     }
-    fpsAcc = 0; fpsFrames = 0;
+    fpsAcc = 0; fpsFrames = 0; slowFrames = 0;
   }
 }
 
