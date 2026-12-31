@@ -72,7 +72,7 @@ export function sampleOcean(x, z, time, scale = 1) {
 }
 
 const WAVE_GLSL = PARAMS.map((w) => `
-  addWave(vec2(${w.dx.toFixed(6)}, ${w.dz.toFixed(6)}), ${w.k.toFixed(6)}, ${w.a.toFixed(6)}, ${w.q.toFixed(6)}, ${w.c.toFixed(6)}, aCell);
+  addWave(vec2(${w.dx.toFixed(6)}, ${w.dz.toFixed(6)}), ${w.k.toFixed(6)}, ${w.a.toFixed(6)}, ${w.q.toFixed(6)}, ${w.c.toFixed(6)}, aCell, pxPerMeter, elev);
 `).join('');
 
 // Static non-uniform grid centered on the camera focus: ~0.20 m cells in the foreground,
@@ -127,6 +127,7 @@ precision highp float;
 attribute float aCell;
 uniform float uTime;
 uniform float uWaveScale;
+uniform vec2 uRes;
 varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vCrest;
@@ -136,10 +137,16 @@ vec3 disp;
 vec3 tangent = vec3(1.0, 0.0, 0.0);
 vec3 binormal = vec3(0.0, 0.0, 1.0);
 
-void addWave(vec2 d, float k, float a0, float q0, float c, float cell) {
+void addWave(vec2 d, float k, float a0, float q0, float c, float cell,
+             float pxPerMeter, float elev) {
   float lambda = 6.2831853 / k;
   // Nyquist-safe LOD from true grid cell size: fade waves the mesh cannot resolve
   float lod = clamp((lambda - cell * 4.5) / (lambda * 0.75), 0.0, 1.0);
+  // Screen-space Nyquist at grazing angles: a wave's phase projects to
+  // lambda * pxPerMeter / (|d.x| + |d.y|/elev) screen pixels. Near the horizon
+  // this falls below 1 px and the square grid turns it into row moiré / teeth.
+  float phaseFoot = abs(d.x) + abs(d.y) / max(elev, 0.004);
+  lod *= smoothstep(2.5, 7.0, lambda * pxPerMeter / phaseFoot);
   float a = a0 * uWaveScale * lod;
   float q = q0;
   float f = k * (dot(d, disp.xz) - c * uTime);
@@ -154,6 +161,9 @@ void addWave(vec2 d, float k, float a0, float q0, float c, float cell) {
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   disp = wp.xyz;
+  float dist = max(length(cameraPosition - wp.xyz), 1.0);
+  float elev = max((cameraPosition.y - wp.y) / dist, 0.004);
+  float pxPerMeter = 0.5 * uRes.y * projectionMatrix[1][1] / dist;
   ${WAVE_GLSL}
   vWorldPos = disp;
   vNormal = normalize(cross(binormal, tangent));
@@ -241,21 +251,26 @@ vec3 rippleNormal(vec2 p, float t, float camDist, vec2 fp, float fw, out float v
   addCapillary(g, p, t, vec2(0.58, -0.81), 30.0, 0.013, 3.8, fp, camDist * 0.055, phMod * 3.1, varLost);
   addCapillary(g, p, t, vec2(-0.77, -0.64), 41.0, 0.012, 2.9, fp, camDist * 0.085, phMod * 1.9, varLost);
 
-  // Flowing gradient-noise chop (2 octaves, finite differences; boosted near camera)
+  // Flowing gradient-noise chop (2 octaves, finite differences; boosted near camera).
+  // Both octaves sample the value-noise lattice at non-axis-aligned rotations so
+  // its square cells cannot show up as square/diamond ripples on the water, and
+  // the finite-difference step follows the pixel footprint (Nyquist low-pass).
   vec2 drift1 = vec2(t * 0.38, -t * 0.24);
-  float e1 = max(0.09, fw * 0.7);
-  float n0a = skyNoise((p + drift1) * 0.85);
-  float nxa = skyNoise((p + vec2(e1, 0.0) + drift1) * 0.85);
-  float nza = skyNoise((p + vec2(0.0, e1) + drift1) * 0.85);
-  g += vec2(nxa - n0a, nza - n0a) / e1 * 0.072 * clamp(1.0 - fw * 0.5, 0.0, 1.0) * (0.35 + 0.65 * d2);
+  float e1 = max(0.09, fw * 0.9);
+  vec2 q1 = (p + drift1) * 0.85;
+  float n0a = skyNoise(vec2(0.7986 * q1.x - 0.6018 * q1.y, 0.6018 * q1.x + 0.7986 * q1.y));
+  float nxa = skyNoise(vec2(0.7986 * (q1.x + e1 * 0.85) - 0.6018 * q1.y, 0.6018 * (q1.x + e1 * 0.85) + 0.7986 * q1.y));
+  float nza = skyNoise(vec2(0.7986 * q1.x - 0.6018 * (q1.y + e1 * 0.85), 0.6018 * q1.x + 0.7986 * (q1.y + e1 * 0.85)));
+  g += vec2(nxa - n0a, nza - n0a) / e1 * 0.052 * clamp(1.0 - fw * 0.5, 0.0, 1.0) * (0.35 + 0.65 * d2);
 
-  if (fw < 0.5) {
+  if (fw < 0.35) {
     vec2 drift2 = vec2(-t * 0.52, t * 0.31);
-    float e2 = max(0.05, fw * 0.6);
-    float n0b = skyNoise((p - drift2) * 3.4);
-    float nxb = skyNoise((p + vec2(e2, 0.0) - drift2) * 3.4);
-    float nzb = skyNoise((p + vec2(0.0, e2) - drift2) * 3.4);
-    g += vec2(nxb - n0b, nzb - n0b) / e2 * 0.032 * clamp(1.0 - fw * 2.0, 0.0, 1.0) * d3;
+    float e2 = max(0.05, fw * 1.6);
+    vec2 q2 = (p - drift2) * 3.4;
+    float n0b = skyNoise(vec2(0.5299 * q2.x + 0.8480 * q2.y, -0.8480 * q2.x + 0.5299 * q2.y));
+    float nxb = skyNoise(vec2(0.5299 * (q2.x + e2 * 3.4) + 0.8480 * q2.y, -0.8480 * (q2.x + e2 * 3.4) + 0.5299 * q2.y));
+    float nzb = skyNoise(vec2(0.5299 * q2.x + 0.8480 * (q2.y + e2 * 3.4), -0.8480 * q2.x + 0.5299 * (q2.y + e2 * 3.4)));
+    g += vec2(nxb - n0b, nzb - n0b) / e2 * 0.022 * clamp(1.0 - fw * 2.0, 0.0, 1.0) * d3;
   }
 
   return normalize(vec3(-g.x, 1.0, -g.y));
@@ -276,7 +291,13 @@ void main() {
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
   vec3 M = normalize(uMoonDir);
-  vec3 macroN = normalize(vNormal);
+  // At grazing angles the square vertex grid cannot resolve wave slopes, and
+  // triangle-interpolated normals make the sky reflection break into jagged
+  // edges near the horizon. Fade macroN smoothly to flat up there; foreground
+  // wave relief is untouched.
+  float macroElev = (cameraPosition.y - vWorldPos.y) / max(camDist, 1.0);
+  vec3 macroN = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(vNormal),
+                              smoothstep(0.03, 0.14, macroElev)));
   float varLost;
   vec3 microN = rippleNormal(vWorldPos.xz, uTime, camDist, fp, fw, varLost);
   float microStrength = mix(0.65, 1.22, detailFade);
@@ -410,6 +431,7 @@ export function createOcean({ sunDir, sunColor }) {
     uMoonStrength: { value: 0.0 },
     uFogDensity: { value: 0.00215 },
     uFoamLight: { value: new THREE.Color(0.8, 0.85, 0.9) },
+    uRes: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
   };
 
   const geometry = createGradedGrid(1850, 512, 0.20, 5.0);
@@ -429,6 +451,7 @@ export function createOcean({ sunDir, sunColor }) {
     mesh,
     uniforms,
     setTime(t) { uniforms.uTime.value = t; },
+    setSize(w, h) { uniforms.uRes.value.set(w, h); },
     setWaveScale(s) { uniforms.uWaveScale.value = s; },
     setSun(dir, color) {
       uniforms.uSunDir.value.copy(dir);
