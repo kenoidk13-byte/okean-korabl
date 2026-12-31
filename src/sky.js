@@ -132,6 +132,37 @@ float skyFbm(vec2 p) {
   }
   return v;
 }
+float skyCloudFbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) {
+    v += a * skyNoise(p);
+    p = p * 2.03 + vec2(11.7, 5.3);
+    a *= 0.5;
+  }
+  return v;
+}
+float skyCloudFbm3(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 3; i++) {
+    v += a * skyNoise(p);
+    p = p * 2.03 + vec2(11.7, 5.3);
+    a *= 0.5;
+  }
+  return v;
+}
+// Domain-warped billowy cumulus density on a horizontal cloud slab.
+// A slow large-scale coverage field separates distinct cloud banks with clear sky.
+float skyCumulus(vec2 p) {
+  vec2 warp = vec2(skyNoise(p * 0.90 + vec2(3.1, 1.7)),
+                   skyNoise(p * 0.90 + vec2(9.2, 5.4))) - 0.5;
+  vec2 q = p + warp * 0.65;
+  float n = skyCloudFbm(q) * 0.72;
+  float puff = 1.0 - abs(skyNoise(q * 3.4 + vec2(4.1, 2.3)) * 2.0 - 1.0);
+  n += puff * puff * 0.28;
+  n += (skyNoise(q * 5.5 + vec2(1.3, 7.1)) - 0.5) * 0.06;
+  float cov = skyNoise(p * 0.45 + vec2(2.7, 8.3));
+  return smoothstep(0.49 - 0.07 * cov, 0.67 - 0.056 * cov, n);
+}
 
 // Phase weights kept for simple lighting modulation (smooth, overlapping-free via palette)
 vec4 skyPhases(float sunH) {
@@ -340,28 +371,62 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     }
   }
 
-  // Layered clouds tinted continuously by sky palette.
-  // Fade in very gradually above the horizon so no hard cloud band distorts the skyline.
+  // Two-layer realistic cloud deck: thin high cirrus behind a low slab of
+  // billowy cumulus with self-shadowing and forward-scattered sunlit edges.
+  // Both fade smoothly to zero at the horizon so the skyline stays clean.
   float cloud = 0.0;
-  float cw = smoothstep(0.002, 0.28, up) * (1.0 - smoothstep(0.7, 1.0, up) * 0.35);
-  if (cw > 0.002) {
-    vec2 uv = d.xz / (up + 0.14) * 0.55 + vec2(time * 0.0035, time * 0.0014);
-    float c1 = skyFbm(uv * 1.6);
-    float c2 = skyFbm(uv * 3.7 + vec2(5.2, 1.3));
-    cloud = smoothstep(0.62, 0.88, c1 * 0.72 + c2 * 0.28) * cw;
+  vec3 cloudCol = vec3(0.0);
+  float day = smoothstep(0.04, 0.30, sunH);
+  vec3 horC = skyHorizonRamp(sunH);
+  float sunDot = max(dot(d, sunDir), 0.0);
+  float moonDot = max(dot(d, moonDir), 0.0);
 
-    vec3 horC = skyHorizonRamp(sunH);
-    float day = smoothstep(0.05, 0.30, sunH);
-    vec3 darkCloud = mix(horC * 0.20 + vec3(0.008, 0.012, 0.024), vec3(0.055, 0.105, 0.20), day);
-    vec3 lightCloud = mix(horC * 0.55 + vec3(0.055, 0.030, 0.014), vec3(0.72, 0.80, 0.92), day);
-    float sunDot = max(dot(d, sunDir), 0.0);
-    float rim = pow(sunDot, 3.0) * 0.65 + 0.30;
-    vec3 cloudCol = mix(darkCloud, lightCloud, rim);
-    cloudCol += vec3(0.42, 0.16, 0.045) * pow(sunDot, 8.0) * (1.0 - day) * smoothstep(-0.04, 0.04, sunH);
-    // Subtle silver lining toward moon at night
-    cloudCol += vec3(0.010, 0.014, 0.024) * night * skyMoonVis(sunH, moonDir.y) * pow(max(dot(d, moonDir), 0.0), 10.0);
-    col = mix(col, cloudCol, cloud * 0.48);
+  // High cirrus: stretched, translucent veils
+  float ciw = smoothstep(0.03, 0.24, up) * (1.0 - smoothstep(0.78, 1.0, up) * 0.35);
+  if (ciw > 0.002) {
+    vec2 cuv = d.xz / (up + 0.28) * 0.30 + vec2(time * 0.0011, -time * 0.0005);
+    float ci = skyCloudFbm3(vec2(cuv.x * 0.55, cuv.y * 2.6));
+    float cirrus = smoothstep(0.55, 0.74, ci) * ciw;
+    vec3 ciCol = mix(horC * 0.20 + vec3(0.002, 0.003, 0.006),
+                     mix(vec3(1.05, 0.62, 0.34), vec3(0.84, 0.88, 0.94), day),
+                     smoothstep(-0.04, 0.10, sunH));
+    ciCol += vec3(0.006, 0.009, 0.014) * night * moonVis * pow(moonDot, 8.0);
+    cloudCol = ciCol;
+    cloud = cirrus * mix(0.06, 0.32, day);
   }
+
+  // Low cumulus on a flat slab: correct perspective convergence toward horizon
+  float cw = smoothstep(0.02, 0.30, up);
+  if (cw > 0.002) {
+    vec2 uv = d.xz / (up + 0.12) * 0.70 + vec2(time * 0.0026, time * 0.0011);
+    float dens = skyCumulus(uv);
+    // Optical depth toward the sun's azimuth -> volumetric self-shadowing
+    vec2 sunHDir2 = normalize(vec2(sunDir.x, sunDir.z) + vec2(1e-5, 0.0));
+    float toward = skyCloudFbm3(uv + sunHDir2 * 0.34);
+    float shade = clamp(1.0 - max(toward - 0.42, 0.0) * 3.0, 0.38, 1.0);
+    float sunUp = smoothstep(-0.04, 0.12, sunH);
+
+    vec3 ambient = mix(horC * 0.14 + vec3(0.002, 0.003, 0.006),
+                       vec3(0.10, 0.16, 0.27), day);
+    vec3 sunlit = mix(vec3(1.65, 0.90, 0.38), vec3(1.50, 1.48, 1.42), day) * sunUp;
+    vec3 cumCol = mix(ambient, sunlit, shade);
+    // Forward-scattered silver lining at thin sunward edges
+    float edge = smoothstep(0.05, 0.55, dens) * (1.0 - smoothstep(0.55, 0.95, dens));
+    cumCol += mix(vec3(0.95, 0.42, 0.15), vec3(0.85, 0.88, 0.95), day)
+            * pow(sunDot, 10.0) * (0.15 + 0.45 * edge) * smoothstep(-0.04, 0.06, sunH);
+    // Backlit low sun: warm multiple scattering and golden glow toward the sun
+    float golden = (1.0 - day) * smoothstep(-0.03, 0.06, sunH);
+    cumCol += vec3(0.90, 0.42, 0.16) * (0.18 + 0.50 * pow(sunDot, 3.0)) * golden * (0.40 + 0.60 * edge);
+    cumCol += vec3(1.40, 0.62, 0.18) * pow(sunDot, 4.0) * golden * 0.70;
+    // Faint moonlit tops and silver rim at night
+    cumCol += vec3(0.006, 0.009, 0.014) * night * moonVis * pow(moonDot, 6.0);
+
+    float alpha = dens * cw * mix(0.22, 0.82, day);
+    cloudCol = (cumCol * alpha + cloudCol * cloud * (1.0 - alpha)) / max(alpha + cloud * (1.0 - alpha), 1e-4);
+    cloud = alpha + cloud * (1.0 - alpha);
+  }
+
+  if (cloud > 0.001 && withBodies) col = mix(col, cloudCol, cloud);
 
   // Stars (night/twilight only, occluded by clouds, fade out smoothly with dawn)
   if (withBodies) {
