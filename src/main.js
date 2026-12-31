@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_hor';
-import { createOcean } from './ocean.js?v=20261231_hor';
+import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_sea';
+import { createOcean } from './ocean.js?v=20261231_sea';
 import { createInstancing } from './instancing.js';
 import { createPostFX } from './postfx.js';
 import { createOceanSound } from './sound.js';

@@ -408,6 +408,39 @@ void main() {
   vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.86;
   col = mix(col, horizonFog, fog);
 
+  // Statistical relief of unresolved distant swell. Past ~700 m the projected
+  // wavelength of even the longest wave falls below a pixel, so individual
+  // geometry cannot be drawn without aliasing; real sea still shows band-limited
+  // horizontal streaks and a broken glitter column. Anisotropic angular noise
+  // (band-limited in elevation, world-stable in azimuth) supplies that relief
+  // right up to the horizon without feeding steep normals into the reflection.
+  vec3 rayD = normalize(vWorldPos - cameraPosition);
+  float el = max(-rayD.y, 0.0);
+  vec2 az = normalize(rayD.xz + vec2(1e-5, 0.0));
+  float farSea = smoothstep(250.0, 700.0, camDist) * smoothstep(0.0, 0.0012, el);
+  float warp = (skyNoise(az * 4.5 + vec2(uTime * 0.01, 0.0)) - 0.5) * 0.0024
+             + (skyNoise(az * 15.0 - vec2(uTime * 0.02, 0.0)) - 0.5) * 0.0008;
+  float ew = el + warp - uTime * 0.00018;
+  vec2 q0 = vec2(ew * 85.0, az.x * 3.0 + az.y * 2.3);
+  vec2 q1 = vec2(ew * 185.0 + 7.3, az.x * 7.0 - az.y * 5.0);
+  vec2 q2 = vec2(ew * 340.0 + 13.1, az.x * 14.0 + az.y * 11.0);
+  float band = ((skyNoise(q0) - 0.5) * 0.50
+             + (skyNoise(q1) - 0.5) * 0.32
+             + (skyNoise(q2) - 0.5) * 0.18) * 2.0
+             + 0.28 * sin(ew * 175.0 + skyNoise(az * 6.0) * 4.0);
+  col *= 1.0 + farSea * 0.35 * band;
+
+  // Distant glitter lanes: unresolved wave facets scatter light into broken
+  // horizontal streaks that survive haze up to the sea horizon.
+  float glintLane = pow(max(dot(az, normalize(uSunDir.xz + vec2(1e-5, 0.0))), 0.0), 110.0);
+  float glintStreak = smoothstep(0.12, 0.75, band * 0.5 + 0.5);
+  float glint = glintLane * (0.25 + 0.75 * glintStreak)
+              * smoothstep(-0.03, 0.04, uSunDir.y) * smoothstep(0.0, 0.0010, el);
+  col += uSunColor * glint * 0.40 * farSea;
+  float mGlintLane = pow(max(dot(az, normalize(uMoonDir.xz + vec2(1e-5, 0.0))), 0.0), 150.0);
+  col += vec3(0.55, 0.72, 1.0) * mGlintLane * (0.25 + 0.75 * glintStreak)
+       * uMoonStrength * 0.10 * farSea;
+
   gl_FragColor = vec4(col, 1.0);
 }
 `;
