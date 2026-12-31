@@ -241,21 +241,25 @@ vec3 rippleNormal(vec2 p, float t, float camDist, vec2 fp, float fw, out float v
   addCapillary(g, p, t, vec2(0.58, -0.81), 30.0, 0.013, 3.8, fp, camDist * 0.055, phMod * 3.1, varLost);
   addCapillary(g, p, t, vec2(-0.77, -0.64), 41.0, 0.012, 2.9, fp, camDist * 0.085, phMod * 1.9, varLost);
 
-  // Flowing gradient-noise chop (2 octaves, finite differences; boosted near camera)
+  // Flowing gradient-noise chop (2 octaves, finite differences; boosted near camera).
+  // Nyquist footprint fade: the noise cells (~1.2 m and ~0.3 m) become smaller than
+  // 2-3 pixels at distance, so fade each octave out before it aliases into
+  // screen-wide shimmer and jagged crest teeth.
   vec2 drift1 = vec2(t * 0.38, -t * 0.24);
   float e1 = max(0.09, fw * 0.7);
   float n0a = skyNoise((p + drift1) * 0.85);
   float nxa = skyNoise((p + vec2(e1, 0.0) + drift1) * 0.85);
   float nza = skyNoise((p + vec2(0.0, e1) + drift1) * 0.85);
-  g += vec2(nxa - n0a, nza - n0a) / e1 * 0.072 * clamp(1.0 - fw * 0.5, 0.0, 1.0) * (0.35 + 0.65 * d2);
+  g += vec2(nxa - n0a, nza - n0a) / e1 * 0.072 * clamp(1.0 - fw * 0.5, 0.0, 1.0)
+     * (0.35 + 0.65 * d2) * smoothstep(0.90, 0.30, fw);
 
-  if (fw < 0.5) {
+  if (fw < 0.18) {
     vec2 drift2 = vec2(-t * 0.52, t * 0.31);
-    float e2 = max(0.05, fw * 0.6);
+    float e2 = max(0.04, fw * 0.4);
     float n0b = skyNoise((p - drift2) * 3.4);
     float nxb = skyNoise((p + vec2(e2, 0.0) - drift2) * 3.4);
     float nzb = skyNoise((p + vec2(0.0, e2) - drift2) * 3.4);
-    g += vec2(nxb - n0b, nzb - n0b) / e2 * 0.032 * clamp(1.0 - fw * 2.0, 0.0, 1.0) * d3;
+    g += vec2(nxb - n0b, nzb - n0b) / e2 * 0.032 * smoothstep(0.18, 0.06, fw) * d3;
   }
 
   return normalize(vec3(-g.x, 1.0, -g.y));
