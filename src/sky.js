@@ -293,11 +293,14 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     vec3 sRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir) + vec3(1e-5, 0.0, 0.0));
     vec3 sUp = cross(sunDir, sRight);
     float rAng = length(vec2(dot(d, sRight), dot(d, sUp) / squash));
-    float disk = 1.0 - smoothstep(SUN_R - px * 0.75, SUN_R + px * 0.75, rAng);
+    // Soft photographic falloff instead of a hard clipped white circle.
+    float disk = 1.0 - smoothstep(SUN_R * 0.35, SUN_R * 1.60, rAng);
     float discVis = smoothstep(-0.045, -0.005, sunH);
-    // Warm golden sun disc: orange at the sea line -> bright golden-white aloft.
-    vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH));
-    col = mix(col, sunCore, disk * discVis);
+    // Warm golden sun disc: orange at the sea line -> bright golden-white aloft,
+    // with limb darkening toward the edge.
+    vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH)) * 0.30;
+    float limb = mix(0.25, 1.0, exp(-1.4 * pow(rAng / SUN_R, 2.0)));
+    col = mix(col, sunCore * limb, disk * discVis);
   }
 
   // Moon disc with physical phase (outward surface normal is p.x*mu + p.y*mv - nz*moonDir)
