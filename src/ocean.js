@@ -75,6 +75,14 @@ const WAVE_GLSL = PARAMS.map((w) => `
   addWave(vec2(${w.dx.toFixed(6)}, ${w.dz.toFixed(6)}), ${w.k.toFixed(6)}, ${w.a.toFixed(6)}, ${w.q.toFixed(6)}, ${w.c.toFixed(6)}, aCell, pxPerMeter, elev);
 `).join('');
 
+// Fragment-side twin of WAVE_GLSL: evaluates the same Gerstner spectrum with a
+// smooth analytic pixel footprint instead of the grid's interpolated vNormal.
+// On the graded mesh vNormal inherits triangle/quad aliasing, which reflects the
+// tight solar aureole as square, pixel-aligned ripple on the sunlit water.
+const MACRO_GLSL = PARAMS.map((w) => `
+  addMacroWave(p, vec2(${w.dx.toFixed(6)}, ${w.dz.toFixed(6)}), ${w.k.toFixed(6)}, ${w.a.toFixed(6)}, ${w.q.toFixed(6)}, ${w.c.toFixed(6)}, fp, cell, t, tangent, binormal);
+`).join('');
+
 // Static non-uniform grid centered on the camera focus: ~0.20 m cells in the foreground,
 // smoothly expanding to a 24 km rim so its depression from camera height is < 1 px
 // and the sea meets the true astronomical horizon with no gap for the sun to leak through.
@@ -133,6 +141,7 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vCrest;
 varying float vSteep;
+varying float vCell;
 
 vec3 disp;
 vec3 tangent = vec3(1.0, 0.0, 0.0);
@@ -165,6 +174,7 @@ void main() {
   float elev = max((cameraPosition.y - wp.y) / dist, 0.004);
   float pxPerMeter = 0.5 * uRes.y * projectionMatrix[1][1] / dist;
   ${WAVE_GLSL}
+  vCell = aCell;
   vWorldPos = disp;
   vNormal = normalize(cross(binormal, tangent));
   vCrest = disp.y;
@@ -192,6 +202,7 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vCrest;
 varying float vSteep;
+varying float vCell;
 
 ${SKY_GLSL}
 
@@ -263,6 +274,28 @@ vec3 rippleNormal(vec2 p, float t, float camDist, vec2 fp, float fw, out float v
   return normalize(vec3(-g.x, 1.0, -g.y));
 }
 
+void addMacroWave(vec2 p, vec2 d, float k, float a0, float q, float c,
+                  vec2 fp, float cell, float t, inout vec3 tangent, inout vec3 binormal) {
+  float lambda = 6.2831853 / k;
+  float foot = dot(abs(d), fp) + 1e-4;
+  // Fade each component once the mesh cell or the screen footprint can no longer
+  // resolve its wavelength (same grid criterion as addWave, plus screen Nyquist).
+  float lodGrid = clamp((lambda - cell * 10.0) / (lambda * 0.75), 0.0, 1.0);
+  float lodScreen = smoothstep(7.0, 26.0, lambda / foot);
+  float a = a0 * uWaveScale * lodGrid * lodScreen;
+  float f = k * (dot(d, p) - c * t);
+  float s = sin(f), co = cos(f);
+  tangent += vec3(-q * a * k * d.x * d.x * s, a * k * d.x * co, -q * a * k * d.x * d.y * s);
+  binormal += vec3(-q * a * k * d.x * d.y * s, a * k * d.y * co, -q * a * k * d.y * d.y * s);
+}
+
+vec3 gerstnerNormal(vec2 p, float t, vec2 fp, float cell) {
+  vec3 tangent = vec3(1.0, 0.0, 0.0);
+  vec3 binormal = vec3(0.0, 0.0, 1.0);
+  ${MACRO_GLSL}
+  return normalize(cross(binormal, tangent));
+}
+
 float D_GGX(float NoH, float rough) {
   float a = rough * rough;
   float a2 = a * a;
@@ -286,7 +319,7 @@ void main() {
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
   vec3 M = normalize(uMoonDir);
-  vec3 macroN = normalize(vNormal);
+  vec3 macroN = gerstnerNormal(vWorldPos.xz, uTime, fp, vCell);
   float varLost;
   vec3 microN = rippleNormal(vWorldPos.xz, uTime, camDist, fp, fw, varLost);
   float microStrength = mix(0.65, 1.22, detailFade);
@@ -303,11 +336,6 @@ void main() {
   R.y = max(R.y, 0.004);
   R = normalize(R);
   vec3 reflection = skyColor(R, L, M, uTime, false) * 0.92;
-  // Roughness-aware sky reflection: at grazing angles sub-pixel wave slopes
-  // average the sky, so blend sharp sky features toward the smooth atmosphere
-  // (no single-pixel reflection spikes, softer and more physical glints).
-  float reflBlur = clamp(0.55 * smoothstep(0.14, 0.015, NoV) + 0.35 * smoothstep(0.4, 8.0, fw), 0.0, 0.88);
-  reflection = mix(reflection, skyAtmosphere(R, L, M, uTime) * 0.92, reflBlur);
 
   // Water body: absorption + subsurface scattering + caustics, scaled by daylight
   vec3 deepCol = vec3(0.0018, 0.015, 0.032);
@@ -406,7 +434,7 @@ void main() {
   float fog = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
   vec3 toFrag = vWorldPos - cameraPosition;
   vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
-  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.90;
+  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.86;
   col = mix(col, horizonFog, fog);
 
   // Statistical relief of unresolved distant swell. Past ~700 m the projected
@@ -442,12 +470,6 @@ void main() {
   col += vec3(0.55, 0.72, 1.0) * mGlintLane * (0.25 + 0.75 * glintStreak)
        * uMoonStrength * 0.10 * farSea;
 
-  // Thin atmospheric feather over the last ~2 px before the true horizon:
-  // softens the digital seam without washing out the sea line.
-  float elH = max(-normalize(vWorldPos - cameraPosition).y, 0.0);
-  col = mix(col, skyAtmosphere(horizDir, L, M, uTime),
-            0.55 * (1.0 - smoothstep(0.0, 0.0022, elH)) * smoothstep(150.0, 900.0, camDist));
-
   gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -461,7 +483,7 @@ export function createOcean({ sunDir, sunColor }) {
     uMoonDir: { value: new THREE.Vector3(0.4, 0.6, -0.6).normalize() },
     uDayFactor: { value: 1.0 },
     uMoonStrength: { value: 0.0 },
-    uFogDensity: { value: 0.0065 },
+    uFogDensity: { value: 0.00215 },
     uFoamLight: { value: new THREE.Color(0.8, 0.85, 0.9) },
     uRes: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
     uFocal: { value: 0.5 * window.innerHeight * 2.35585 },
