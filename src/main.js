@@ -305,7 +305,7 @@ function computeFrameTargets(dir) {
   if (d.lengthSq() < 1e-6) d.set(-0.63, 0, 0.77);
   d.normalize();
   const alt = Math.asin(THREE.MathUtils.clamp(dir.y, -0.2, 0.8));
-  const pitch = THREE.MathUtils.clamp(alt * 0.22 + 0.025, -0.03, 0.085);
+  const pitch = THREE.MathUtils.clamp(alt * 0.22 + 0.040, -0.015, 0.10);
   return {
     pos: new THREE.Vector3(-d.x * 58, 13.5, -d.z * 58),
     target: new THREE.Vector3(d.x * 40, 13.5 + Math.tan(pitch) * 98, d.z * 40),
@@ -325,7 +325,9 @@ function startCameraTween(toPos, toTarget, dur = 2.2) {
 
 function resetCamera(smooth = true) {
   const toPos = new THREE.Vector3(36, 13.5, -44);
-  const toTarget = new THREE.Vector3(0, 11.4, 0);
+  // Лёгкий подъём взгляда: линия горизонта опускается с ~366 до ~438 px из 800,
+  // т.е. неба становится больше на ~20% без сдвига высоты камеры.
+  const toTarget = new THREE.Vector3(0, 15.8, 0);
   if (!smooth) {
     camTween = null;
     camera.position.copy(toPos);
