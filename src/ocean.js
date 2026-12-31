@@ -142,9 +142,8 @@ void addWave(vec2 d, float k, float a0, float q0, float c, float cell,
   float lambda = 6.2831853 / k;
   // Nyquist-safe LOD from true grid cell size: fade waves the mesh cannot resolve
   float lod = clamp((lambda - cell * 4.5) / (lambda * 0.75), 0.0, 1.0);
-  // Screen-space Nyquist at grazing angles: a wave's phase projects to
-  // lambda * pxPerMeter / (|d.x| + |d.y|/elev) screen pixels. Near the horizon
-  // this falls below 1 px and the square grid turns it into row moiré / teeth.
+  // Screen-space Nyquist at grazing angles: wave phase projected to pixels falls
+  // below 1 px near the horizon, turning the square grid into row moire / teeth.
   float phaseFoot = abs(d.x) + abs(d.y) / max(elev, 0.004);
   lod *= smoothstep(2.5, 7.0, lambda * pxPerMeter / phaseFoot);
   float a = a0 * uWaveScale * lod;
@@ -252,9 +251,8 @@ vec3 rippleNormal(vec2 p, float t, float camDist, vec2 fp, float fw, out float v
   addCapillary(g, p, t, vec2(-0.77, -0.64), 41.0, 0.012, 2.9, fp, camDist * 0.085, phMod * 1.9, varLost);
 
   // Flowing gradient-noise chop (2 octaves, finite differences; boosted near camera).
-  // Both octaves sample the value-noise lattice at non-axis-aligned rotations so
-  // its square cells cannot show up as square/diamond ripples on the water, and
-  // the finite-difference step follows the pixel footprint (Nyquist low-pass).
+  // Rotate the square value-noise lattice off screen axes so its derivative
+  // cannot produce square/diamond ripples in reflections and glints.
   vec2 drift1 = vec2(t * 0.38, -t * 0.24);
   float e1 = max(0.09, fw * 0.9);
   vec2 q1 = (p + drift1) * 0.85;
@@ -291,13 +289,7 @@ void main() {
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
   vec3 M = normalize(uMoonDir);
-  // At grazing angles the square vertex grid cannot resolve wave slopes, and
-  // triangle-interpolated normals make the sky reflection break into jagged
-  // edges near the horizon. Fade macroN smoothly to flat up there; foreground
-  // wave relief is untouched.
-  float macroElev = (cameraPosition.y - vWorldPos.y) / max(camDist, 1.0);
-  vec3 macroN = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(vNormal),
-                              smoothstep(0.03, 0.14, macroElev)));
+  vec3 macroN = normalize(vNormal);
   float varLost;
   vec3 microN = rippleNormal(vWorldPos.xz, uTime, camDist, fp, fw, varLost);
   float microStrength = mix(0.65, 1.22, detailFade);
