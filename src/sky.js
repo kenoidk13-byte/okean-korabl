@@ -107,6 +107,9 @@ function glslRamp(name, stops, isScalar = false) {
 }
 
 export const SKY_GLSL = /* glsl */ `
+uniform sampler2D uMoonTex;
+uniform float uMoonTexReady;
+
 float skyHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -205,8 +208,8 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   // a large bloated solar disc used to feed into bloom, with a physical disc).
   col += mix(vec3(1.0, 0.38, 0.10), vec3(1.0, 0.82, 0.55), smoothstep(0.04, 0.32, sunH))
        * pow(sunDot, 18.0) * 0.095 * sunVis * duskK;
-  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.62 * sunVis * duskK;
-  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 1.4 * sunVis * duskK;
+  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.38 * sunVis * duskK;
+  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 0.32 * sunVis * duskK;
 
   // Lunar halo — strictly synced with moon visibility (fades at dawn, strengthens in dark)
   float moonVis = skyMoonVis(sunH, moonDir.y);
@@ -299,16 +302,16 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     vec2 sp = vec2(dot(d, sRight), dot(d, sUp) / squash);
     float rAng = length(sp);
     float discVis = smoothstep(-0.045, -0.005, sunH);
-    // Defined photosphere with a soft photographic edge, limb darkening and
-    // subtle granulation; compact warm skirt (broad aureole is in skyAtmosphere).
+    // Crisp photosphere: 1-pixel analytic edge, limb darkening and fine
+    // granulation; the broad atmospheric aureole lives in skyAtmosphere.
     float rNorm = rAng / SUN_R;
     float nz = sqrt(max(0.0, 1.0 - min(rNorm * rNorm, 1.0)));
-    float core = 1.0 - smoothstep(SUN_R * 0.86, SUN_R * 1.04, rAng);
-    float limb = mix(0.40, 1.0, pow(nz, 0.55));
-    float gran = skyFbm(sp / SUN_R * 5.5 + vec2(1.7, 3.1)) - 0.5;
+    float core = 1.0 - smoothstep(SUN_R - px * 0.75, SUN_R + px * 0.75, rAng);
+    float limb = mix(0.45, 1.0, pow(nz, 0.55));
+    float gran = skyFbm(sp / SUN_R * 7.5 + vec2(1.7, 3.1)) - 0.5;
     vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH)) * 0.17;
-    vec3 photo = sunCore * limb * (1.0 + 0.16 * gran);
-    float skirt = exp(-pow(max(rNorm, 0.0) / 1.22, 2.0)) * 0.10;
+    vec3 photo = sunCore * limb * (1.0 + 0.18 * gran);
+    float skirt = exp(-pow(max(rNorm, 0.0) / 1.08, 2.0)) * 0.015;
     col = mix(col, photo, core * discVis) + sunCore * skirt * (1.0 - core) * discVis;
   }
 
@@ -326,30 +329,20 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
       float r2 = min(dot(p, p), 1.0);
       float nz = sqrt(max(0.0, 1.0 - r2));
       vec3 lightLocal = vec3(dot(sunDir, mu), dot(sunDir, mv), -dot(sunDir, moonDir));
-      float lit = smoothstep(-0.035, 0.055, dot(vec3(p, nz), lightLocal));
-      // Broad dark maria basins with irregular coastlines
+      float lambert = dot(vec3(p, nz), lightLocal);
+      // Physical phase terminator with mild regolith limb darkening + faint earthshine
+      float lit = smoothstep(-0.045, 0.075, lambert) * (0.88 + 0.12 * sqrt(max(lambert, 0.0)));
+      // Real photographic lunar albedo: maria, highlands, craters and ejecta rays
+      vec3 texSurf = texture2D(uMoonTex, clamp(p * 0.5 + 0.5, 0.0, 1.0)).rgb * 5.8;
+      // Procedural surface only as a fallback until the texture finishes loading
       float maria = skyFbm(p * 1.9 + vec2(4.2, 1.7)) * 0.75
                   + skyFbm(p * 4.2 - vec2(2.3, 5.8)) * 0.25;
       float basin = smoothstep(0.34, 0.44, maria);
-      // Small craters with bright ejecta rims and darker floors
-      vec2 cp = (p + 1.0) * 2.6;
-      vec2 cid = floor(cp), cf = fract(cp);
-      float ch = skyHash(cid + vec2(19.3, 7.1));
-      vec2 cc = vec2(skyHash(cid + 3.7), skyHash(cid + 11.9)) * 0.72 + 0.14;
-      float cr = length(cf - cc);
-      float cRad = 0.10 + 0.16 * skyHash(cid + 27.5);
-      float hasC = step(0.35, ch);
-      float rim = (smoothstep(cRad * 0.55, cRad, cr) - smoothstep(cRad, cRad * 1.55, cr)) * hasC;
-      float floor = (1.0 - smoothstep(cRad * 0.7, cRad, cr)) * hasC * 0.14;
-      float mottle = skyNoise(p * 9.0 + vec2(2.1, 6.4)) - 0.5;
-      float regolith = skyNoise(p * 22.0 + vec2(2.1, 6.4)) - 0.5;
-      vec3 surf = mix(vec3(1.42, 1.40, 1.37), vec3(0.34, 0.36, 0.40), basin);
-      surf *= 0.96 + 0.08 * mottle + 0.05 * regolith;
-      surf += vec3(0.10, 0.10, 0.11) * rim - vec3(floor);
-      float limb = 0.74 + 0.26 * nz;
+      vec3 procSurf = mix(vec3(1.42, 1.40, 1.37), vec3(0.34, 0.36, 0.40), basin);
+      vec3 surf = mix(procSurf, texSurf, uMoonTexReady);
       // Low moon turns warmer/creamier through thick atmosphere
       vec3 lowTint = mix(vec3(1.0, 0.88, 0.74), vec3(1.0), smoothstep(0.06, 0.32, moonDir.y));
-      vec3 moonCol = surf * lowTint * (0.012 + 0.988 * lit) * limb * mix(0.72, 1.0, smoothstep(0.02, 0.22, moonDir.y));
+      vec3 moonCol = surf * lowTint * (0.010 + 0.990 * lit) * mix(0.72, 1.0, smoothstep(0.02, 0.22, moonDir.y));
       col = mix(col, moonCol, mdisk * moonVis);
     }
   }
@@ -447,7 +440,20 @@ export function createSky() {
     uDusk: { value: 1.0 },
     uInvProj: { value: new THREE.Matrix4() },
     uCamRot: { value: new THREE.Matrix3() },
+    uMoonTex: { value: new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) },
+    uMoonTexReady: { value: 0.0 },
   };
+  uniforms.uMoonTex.value.needsUpdate = true;
+  new THREE.TextureLoader().load('./assets/moon.jpg', (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+    uniforms.uMoonTex.value = tex;
+    uniforms.uMoonTexReady.value = 1.0;
+  });
 
   const material = new THREE.ShaderMaterial({
     uniforms,
