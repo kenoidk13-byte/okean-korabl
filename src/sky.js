@@ -288,29 +288,34 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
 
   // Celestial bodies are occluded physically by the ocean surface at the horizon
   // (sky renders after opaque ocean with depth = far plane).
-  // Stylized ~2.1 deg angular diameter discs, as in the reference time-of-day
-  // cycle. Analytic per-pixel edge (px = pixel footprint) keeps them perfectly
-  // round with no jagged "teeth"; slight refraction flattening near the horizon.
+  // Stylized ~3.4 deg (Sun) and ~3.0 deg (Moon) angular diameter discs.
+  // Analytic per-pixel edges (px = pixel footprint) keep them perfectly round
+  // with no jagged "teeth"; slight refraction flattening near the horizon.
   if (withBodies) {
-    const float SUN_R = 0.0240;
+    const float SUN_R = 0.0300;
     float squash = mix(1.0, 0.90, exp(-max(sunH, 0.0) * 30.0));
     vec3 sRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir) + vec3(1e-5, 0.0, 0.0));
     vec3 sUp = cross(sunDir, sRight);
-    float rAng = length(vec2(dot(d, sRight), dot(d, sUp) / squash));
-    // Soft photographic falloff instead of a hard clipped white circle.
-    float disk = 1.0 - smoothstep(SUN_R * 0.35, SUN_R * 1.60, rAng);
+    vec2 sp = vec2(dot(d, sRight), dot(d, sUp) / squash);
+    float rAng = length(sp);
     float discVis = smoothstep(-0.045, -0.005, sunH);
-    // Warm golden sun disc: orange at the sea line -> bright golden-white aloft,
-    // with limb darkening toward the edge.
-    vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH)) * 0.30;
-    float limb = mix(0.25, 1.0, exp(-1.4 * pow(rAng / SUN_R, 2.0)));
-    col = mix(col, sunCore * limb, disk * discVis);
+    // Defined photosphere with a soft photographic edge, limb darkening and
+    // subtle granulation; compact warm skirt (broad aureole is in skyAtmosphere).
+    float rNorm = rAng / SUN_R;
+    float nz = sqrt(max(0.0, 1.0 - min(rNorm * rNorm, 1.0)));
+    float core = 1.0 - smoothstep(SUN_R * 0.86, SUN_R * 1.04, rAng);
+    float limb = mix(0.40, 1.0, pow(nz, 0.55));
+    float gran = skyFbm(sp / SUN_R * 5.5 + vec2(1.7, 3.1)) - 0.5;
+    vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH)) * 0.17;
+    vec3 photo = sunCore * limb * (1.0 + 0.16 * gran);
+    float skirt = exp(-pow(max(rNorm, 0.0) / 1.22, 2.0)) * 0.10;
+    col = mix(col, photo, core * discVis) + sunCore * skirt * (1.0 - core) * discVis;
   }
 
   // Moon disc with physical phase (outward surface normal is p.x*mu + p.y*mv - nz*moonDir)
   float moonVis = skyMoonVis(sunH, moonDir.y);
   if (withBodies && moonVis > 0.003) {
-    const float MOON_R = 0.0183;
+    const float MOON_R = 0.0260;
     vec3 mu = normalize(cross(moonDir, vec3(0.0, 1.0, 0.0)) + vec3(0.01, 0.0, 0.0));
     vec3 mv = cross(mu, moonDir);
     vec2 mp = vec2(dot(d, mu), dot(d, mv));
@@ -321,14 +326,29 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
       float r2 = min(dot(p, p), 1.0);
       float nz = sqrt(max(0.0, 1.0 - r2));
       vec3 lightLocal = vec3(dot(sunDir, mu), dot(sunDir, mv), -dot(sunDir, moonDir));
-      float lit = smoothstep(-0.06, 0.10, dot(vec3(p, nz), lightLocal));
-      float maria = skyFbm(p * 2.6 + vec2(4.2, 1.7));
-      float mottle = skyNoise(p * 9.0 + vec2(2.1, 6.4));
-      vec3 surf = mix(vec3(1.35, 1.42, 1.58), vec3(0.40, 0.46, 0.60), smoothstep(0.35, 0.66, maria));
-      surf *= 0.93 + 0.14 * mottle;
-      float limb = 0.68 + 0.32 * nz;
+      float lit = smoothstep(-0.035, 0.055, dot(vec3(p, nz), lightLocal));
+      // Broad dark maria basins with irregular coastlines
+      float maria = skyFbm(p * 1.9 + vec2(4.2, 1.7)) * 0.75
+                  + skyFbm(p * 4.2 - vec2(2.3, 5.8)) * 0.25;
+      float basin = smoothstep(0.34, 0.44, maria);
+      // Small craters with bright ejecta rims and darker floors
+      vec2 cp = (p + 1.0) * 2.6;
+      vec2 cid = floor(cp), cf = fract(cp);
+      float ch = skyHash(cid + vec2(19.3, 7.1));
+      vec2 cc = vec2(skyHash(cid + 3.7), skyHash(cid + 11.9)) * 0.72 + 0.14;
+      float cr = length(cf - cc);
+      float cRad = 0.10 + 0.16 * skyHash(cid + 27.5);
+      float hasC = step(0.35, ch);
+      float rim = (smoothstep(cRad * 0.55, cRad, cr) - smoothstep(cRad, cRad * 1.55, cr)) * hasC;
+      float floor = (1.0 - smoothstep(cRad * 0.7, cRad, cr)) * hasC * 0.14;
+      float mottle = skyNoise(p * 9.0 + vec2(2.1, 6.4)) - 0.5;
+      float regolith = skyNoise(p * 22.0 + vec2(2.1, 6.4)) - 0.5;
+      vec3 surf = mix(vec3(1.42, 1.40, 1.37), vec3(0.34, 0.36, 0.40), basin);
+      surf *= 0.96 + 0.08 * mottle + 0.05 * regolith;
+      surf += vec3(0.10, 0.10, 0.11) * rim - vec3(floor);
+      float limb = 0.74 + 0.26 * nz;
       // Low moon turns warmer/creamier through thick atmosphere
-      vec3 lowTint = mix(vec3(1.0, 0.86, 0.70), vec3(1.0), smoothstep(0.06, 0.32, moonDir.y));
+      vec3 lowTint = mix(vec3(1.0, 0.88, 0.74), vec3(1.0), smoothstep(0.06, 0.32, moonDir.y));
       vec3 moonCol = surf * lowTint * (0.012 + 0.988 * lit) * limb * mix(0.72, 1.0, smoothstep(0.02, 0.22, moonDir.y));
       col = mix(col, moonCol, mdisk * moonVis);
     }
