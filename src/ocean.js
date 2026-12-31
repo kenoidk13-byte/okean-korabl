@@ -317,8 +317,9 @@ void main() {
 
   // Ambient skylight on wave faces + moonlit ambient
   body += vec3(0.012, 0.030, 0.045) * max(macroN.y, 0.0) * bodyDay * 0.9;
-  // Moonlit ambient lets the swell read on a moonlit night instead of going flat black
-  body += vec3(0.0032, 0.0064, 0.0130) * max(macroN.y, 0.0) * uMoonStrength;
+  // Faint silvery moonlight on wave faces (the dark sea itself stays blue-black
+  // from sky reflection; direct moonlight is near-neutral, not saturated blue)
+  body += vec3(0.0036, 0.0046, 0.0068) * max(macroN.y, 0.0) * uMoonStrength;
 
   // Backlit subsurface scattering through crests (daylight/sunset translucency)
   vec3 Hsss = normalize(L + N * 0.45);
@@ -354,19 +355,20 @@ void main() {
                 + pow(RdotL, mix(48.0, 20.0, specAA)) * (0.08 * mix(48.0, 20.0, specAA) / 48.0);
   col += uSunColor * sunRoad * smoothstep(-0.035, 0.06, L.y) * (0.35 + 0.65 * clamp(NoL * 3.0, 0.0, 1.0)) * 1.35;
 
-  // Moonlight silver road on water at night (tight sparkling lobes, dark sea between glints)
+  // Moonlight glitter path on water at night: sharp near-neutral silver sparkles
+  // with dark blue sea between them, instead of a broad blue glowing ribbon.
   if (uMoonStrength > 0.005) {
     vec3 Hm = normalize(V + M);
     float mNoH = max(dot(N, Hm), 0.0);
-    float msExp = mix(650.0, 130.0, specAA), ms2Exp = mix(220.0, 60.0, specAA);
-    float mSpec = pow(mNoH, msExp) * (0.55 * msExp / 650.0)
-                + pow(mNoH, ms2Exp) * (0.06 * ms2Exp / 220.0)
-                + pow(mNoH, 70.0) * 0.003;
+    float msExp = mix(800.0, 170.0, specAA), ms2Exp = mix(260.0, 75.0, specAA);
+    float mSpec = pow(mNoH, msExp) * (0.55 * msExp / 800.0)
+                + pow(mNoH, ms2Exp) * (0.025 * ms2Exp / 260.0)
+                + pow(mNoH, 70.0) * 0.001;
     float RdotM = max(dot(R, M), 0.0);
-    float mrExp = mix(300.0, 80.0, specAA), mr2Exp = mix(120.0, 42.0, specAA);
-    float moonRoad = pow(RdotM, mrExp) * (0.45 * mrExp / 300.0)
-                   + pow(RdotM, mr2Exp) * (0.018 * mr2Exp / 120.0);
-    col += vec3(0.55, 0.72, 1.0) * (mSpec + moonRoad) * uMoonStrength * 0.75;
+    float mrExp = mix(420.0, 110.0, specAA), mr2Exp = mix(160.0, 55.0, specAA);
+    float moonRoad = pow(RdotM, mrExp) * (0.45 * mrExp / 420.0)
+                   + pow(RdotM, mr2Exp) * (0.008 * mr2Exp / 160.0);
+    col += vec3(0.94, 0.96, 1.0) * (mSpec + moonRoad) * uMoonStrength * 0.68;
   }
 
   // ---- Natural whitecap foam (no ship wake) ----
