@@ -67,8 +67,9 @@ controls.enableZoom = false;
 controls._rotateUp = () => {};
 controls.minAzimuthAngle = -Infinity;
 controls.maxAzimuthAngle = Infinity;
-controls.autoRotate = true;
-controls.autoRotateSpeed = 0.22;
+// Auto-camera tracks the Sun/Moon azimuth along the real day/night arc
+// (set below in animate); no independent pan that could fight the solar transit.
+controls.autoRotate = false;
 
 // ---------------------------------------------------------------------------
 // Lights: separate smooth Sun and Moon directional lights (no handoff jumps)
@@ -211,6 +212,10 @@ function applyCelestialLighting() {
 
   sky.setSunDir(sunDir);
   sky.setMoonDir(moonDir);
+  // Cleaner, cooler morning glow vs warmer evening glow at the same sun altitude
+  const dusk = sstep(state.hour, 10.5, 14.5);
+  sky.setDusk(dusk);
+  ocean.setDusk(dusk);
 
   // Foam lighting: continuous sky luminance + warm sun tint + faint moonlight
   const lumH = 0.2126 * pal.horizon[0] + 0.7152 * pal.horizon[1] + 0.0722 * pal.horizon[2];
@@ -276,16 +281,12 @@ function formatClock(h) {
 }
 
 function phaseName(h) {
-  const sunH = currentSunH;
-  const pm = h > 12;
-  if (sunH < -0.20) return 'ночь';
-  if (sunH < -0.025) return pm ? 'сумерки' : 'рассветные сумерки';
-  if (sunH < 0.025) return pm ? 'закат' : 'рассвет';
-  if (sunH < 0.18) return pm ? 'золотой час' : 'раннее утро';
-  if (h < 11.5) return 'утро';
-  if (h < 15.5) return 'день';
-  if (h < 17.4) return 'после полудня';
-  return 'предвечерие';
+  // Four clear phases tied to the solar arc; night begins after dusk fades
+  // and ends at first light.
+  if (h < 11.5) return currentSunH < -0.12 ? 'ночь' : 'утро';
+  if (h < 17.4) return 'день';
+  if (h < 20.3) return 'вечер';
+  return 'ночь';
 }
 
 function updateTimeLabels(force = false) {
@@ -304,8 +305,9 @@ function computeFrameTargets(dir) {
   const d = new THREE.Vector3(dir.x, 0, dir.z);
   if (d.lengthSq() < 1e-6) d.set(-0.63, 0, 0.77);
   d.normalize();
-  const alt = Math.asin(THREE.MathUtils.clamp(dir.y, -0.2, 0.8));
-  const pitch = THREE.MathUtils.clamp(alt * 0.22 + 0.040, -0.015, 0.10);
+  // Fixed slight upward pitch keeps the sea horizon at the same screen height
+  // across all times of day; only the azimuth turns toward the Sun or Moon.
+  const pitch = 0.040;
   return {
     pos: new THREE.Vector3(-d.x * 58, 13.5, -d.z * 58),
     target: new THREE.Vector3(d.x * 40, 13.5 + Math.tan(pitch) * 98, d.z * 40),
@@ -343,9 +345,9 @@ function goToHour(targetHour, frameBody = true, cameraDurMax = 4.0) {
   targetHour = ((targetHour % 24) + 24) % 24;
   let delta = ((targetHour - state.hour) % 24 + 24) % 24;
   if (delta > 23.97) delta = 0;
+  // Keep the day/night cycle armed: the tween takes priority while it runs,
+  // then continuous time flow resumes without freezing at the chosen phase.
   state.todScrub = null;
-  state.autoCycle = false;
-  updateCycleChip();
 
   if (delta > 0.002) {
     const dur = THREE.MathUtils.clamp(2.4 + delta * 0.42, 2.8, 6.2);
@@ -368,9 +370,16 @@ function goToHour(targetHour, frameBody = true, cameraDurMax = 4.0) {
 }
 
 $('tod').addEventListener('input', (e) => {
+  if (state.todScrub === null) $('tod').dataset.resumeCycle = state.autoCycle ? '1' : '0';
   state.todScrub = +e.target.value;
   state.autoCycle = false;
   timeTween = null;
+  updateCycleChip();
+});
+$('tod').addEventListener('change', () => {
+  if (state.todScrub === null) return;
+  state.todScrub = null;
+  state.autoCycle = $('tod').dataset.resumeCycle === '1';
   updateCycleChip();
 });
 
@@ -461,17 +470,23 @@ $('fab').addEventListener('click', () => setHidden(false));
 
 $('camBtn').addEventListener('click', () => {
   state.autoCamera = !state.autoCamera;
-  controls.autoRotate = state.autoCamera;
-  $('camBtn').textContent = state.autoCamera ? 'Камера: авто' : 'Камера: ручная';
+  $('camBtn').textContent = state.autoCamera ? 'Камера: слежение' : 'Камера: ручная';
 });
 
 $('resetBtn').addEventListener('click', () => resetCamera(true));
 
-// Manual pointer input cancels camera tween immediately
-renderer.domElement.addEventListener('pointerdown', () => { camTween = null; }, { passive: true });
-renderer.domElement.addEventListener('wheel', () => { camTween = null; }, { passive: true });
+// Manual pointer input cancels camera tween and gives full control for a few seconds
+let manualCamUntil = 0;
+renderer.domElement.addEventListener('pointerdown', () => {
+  camTween = null;
+  manualCamUntil = performance.now() + 5000;
+}, { passive: true });
+renderer.domElement.addEventListener('wheel', () => {
+  camTween = null;
+  manualCamUntil = performance.now() + 5000;
+}, { passive: true });
 
-const TIME_PRESETS = [5.45, 12.5, 18.45, 23.5];
+const TIME_PRESETS = [6.0, 12.5, 18.3, 23.5];
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') setHidden(!$('hud').classList.contains('hidden'));
   if (e.code === 'KeyF') setCollapsed(!$('hud').classList.contains('collapsed'));
@@ -575,6 +590,27 @@ function animate() {
     camera.lookAt(controls.target);
     if (s >= 1) camTween = null;
   } else {
+    // Smooth horizontal tracking of the active celestial body: Sun from dawn to
+    // dusk, Moon through the night. Only azimuth changes — horizon height, wave
+    // lighting and exposure are untouched.
+    if (state.autoCamera && state.autoCycle && nowMs > manualCamUntil) {
+      // Switch at nautical twilight (-0.15): the camera reaches the sunrise
+      // azimuth before the disc clears the sea, and awaits moonrise at dusk.
+      const body = sunDir.y > -0.15 ? sunDir : moonDir;
+      const hLen = Math.hypot(body.x, body.z);
+      if (hLen > 0.05) {
+        const offX = camera.position.x - controls.target.x;
+        const offZ = camera.position.z - controls.target.z;
+        const radius = Math.hypot(offX, offZ);
+        const cur = Math.atan2(offZ, offX);
+        const want = Math.atan2(-body.z, -body.x);
+        const diff = Math.atan2(Math.sin(want - cur), Math.cos(want - cur));
+        const a = cur + THREE.MathUtils.clamp(diff, -0.20 * dt, 0.20 * dt);
+        camera.position.x = controls.target.x + Math.cos(a) * radius;
+        camera.position.z = controls.target.z + Math.sin(a) * radius;
+        camera.lookAt(controls.target);
+      }
+    }
     controls.update();
   }
 

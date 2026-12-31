@@ -170,6 +170,7 @@ void main() {
 const FRAGMENT = /* glsl */ `
 precision highp float;
 uniform float uTime;
+uniform float uDusk;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uMoonDir;
@@ -316,7 +317,8 @@ void main() {
 
   // Ambient skylight on wave faces + moonlit ambient
   body += vec3(0.012, 0.030, 0.045) * max(macroN.y, 0.0) * bodyDay * 0.9;
-  body += vec3(0.0010, 0.0022, 0.0050) * max(macroN.y, 0.0) * uMoonStrength;
+  // Moonlit ambient lets the swell read on a moonlit night instead of going flat black
+  body += vec3(0.0032, 0.0064, 0.0130) * max(macroN.y, 0.0) * uMoonStrength;
 
   // Backlit subsurface scattering through crests (daylight/sunset translucency)
   vec3 Hsss = normalize(L + N * 0.45);
@@ -356,14 +358,14 @@ void main() {
   if (uMoonStrength > 0.005) {
     vec3 Hm = normalize(V + M);
     float mNoH = max(dot(N, Hm), 0.0);
-    float msExp = mix(900.0, 160.0, specAA), ms2Exp = mix(260.0, 70.0, specAA);
-    float mSpec = pow(mNoH, msExp) * (0.55 * msExp / 900.0)
-                + pow(mNoH, ms2Exp) * (0.06 * ms2Exp / 260.0)
+    float msExp = mix(650.0, 130.0, specAA), ms2Exp = mix(220.0, 60.0, specAA);
+    float mSpec = pow(mNoH, msExp) * (0.55 * msExp / 650.0)
+                + pow(mNoH, ms2Exp) * (0.06 * ms2Exp / 220.0)
                 + pow(mNoH, 70.0) * 0.003;
     float RdotM = max(dot(R, M), 0.0);
-    float mrExp = mix(420.0, 90.0, specAA), mr2Exp = mix(140.0, 48.0, specAA);
-    float moonRoad = pow(RdotM, mrExp) * (0.45 * mrExp / 420.0)
-                   + pow(RdotM, mr2Exp) * (0.018 * mr2Exp / 140.0);
+    float mrExp = mix(300.0, 80.0, specAA), mr2Exp = mix(120.0, 42.0, specAA);
+    float moonRoad = pow(RdotM, mrExp) * (0.45 * mrExp / 300.0)
+                   + pow(RdotM, mr2Exp) * (0.018 * mr2Exp / 120.0);
     col += vec3(0.55, 0.72, 1.0) * (mSpec + moonRoad) * uMoonStrength * 0.75;
   }
 
@@ -412,6 +414,7 @@ void main() {
 export function createOcean({ sunDir, sunColor }) {
   const uniforms = {
     uTime: { value: 0 },
+    uDusk: { value: 1.0 },
     uWaveScale: { value: 1.0 },
     uSunDir: { value: sunDir.clone() },
     uSunColor: { value: sunColor.clone() },
@@ -439,6 +442,7 @@ export function createOcean({ sunDir, sunColor }) {
     mesh,
     uniforms,
     setTime(t) { uniforms.uTime.value = t; },
+    setDusk(v) { uniforms.uDusk.value = v; },
     setWaveScale(s) { uniforms.uWaveScale.value = s; },
     setSun(dir, color) {
       uniforms.uSunDir.value.copy(dir);

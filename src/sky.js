@@ -155,7 +155,10 @@ vec3 skyHorizonBase(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   vec3 sunHDir = normalize(vec3(sunDir.x, 0.0, sunDir.z) + vec3(1e-6, 0.0, 0.0));
   float sunAz = max(dot(d, sunHDir), 0.0);
 
-  float ww = skyWarmWRamp(sunH) * (0.90 * pow(sunAz, 5.0) + 0.10 * pow(sunAz, 1.6));
+  // Morning air is cleaner and cooler than evening haze at the same solar
+  // altitude; dusk keeps the full warm glow (uDusk = 1).
+  float duskK = mix(0.78, 1.0, clamp(uDusk, 0.0, 1.0));
+  float ww = skyWarmWRamp(sunH) * (0.90 * pow(sunAz, 5.0) + 0.10 * pow(sunAz, 1.6)) * duskK;
   vec3 col = mix(base, skyWarmRamp(sunH), clamp(ww, 0.0, 1.0));
 
   vec3 moonHDir = normalize(vec3(moonDir.x, 0.0, moonDir.z) + vec3(1e-6, 0.0, 0.0));
@@ -176,6 +179,7 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
 
   vec3 h = skyHorizonBase(d, sunDir, moonDir, time);
   vec3 zenith = skyZenithRamp(sunH);
+  float duskK = mix(0.78, 1.0, clamp(uDusk, 0.0, 1.0));
 
   // Keep horizon haze and warm glow confined to the lower sky; higher up it is clean blue.
   float hFactor = pow(1.0 - clamp(up, 0.0, 1.0), 7.5);
@@ -196,13 +200,13 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   float sunDot = max(dot(dIn, sunDir), 0.0);
   float sunVis = smoothstep(-0.09, 0.02, sunH);
   float lowSun = 1.0 - smoothstep(0.02, 0.28, sunH);
-  col += vec3(0.55, 0.18, 0.035) * pow(sunDot, 40.0) * (0.05 + 0.08 * lowSun) * sunVis;
+  col += vec3(0.55, 0.18, 0.035) * pow(sunDot, 40.0) * (0.05 + 0.08 * lowSun) * sunVis * duskK;
   // Broad warm sky glow toward the sun (replaces the wide golden spread that
   // a large bloated solar disc used to feed into bloom, with a physical disc).
   col += mix(vec3(1.0, 0.38, 0.10), vec3(1.0, 0.82, 0.55), smoothstep(0.04, 0.32, sunH))
-       * pow(sunDot, 18.0) * 0.095 * sunVis;
-  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.62 * sunVis;
-  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 1.4 * sunVis;
+       * pow(sunDot, 18.0) * 0.095 * sunVis * duskK;
+  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.62 * sunVis * duskK;
+  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 1.4 * sunVis * duskK;
 
   // Lunar halo — strictly synced with moon visibility (fades at dawn, strengthens in dark)
   float moonVis = skyMoonVis(sunH, moonDir.y);
@@ -380,6 +384,7 @@ precision highp float;
 uniform vec3 uSunDir;
 uniform vec3 uMoonDir;
 uniform float uTime;
+uniform float uDusk;
 uniform mat4 uInvProj;
 uniform mat3 uCamRot;
 varying vec4 vClip;
@@ -405,6 +410,7 @@ precision highp float;
 uniform vec3 uSunDir;
 uniform vec3 uMoonDir;
 uniform float uTime;
+uniform float uDusk;
 varying vec3 vDir;
 ${SKY_GLSL}
 void main() {
@@ -418,6 +424,7 @@ export function createSky() {
     uSunDir: { value: new THREE.Vector3(-0.6, 0.15, 0.78).normalize() },
     uMoonDir: { value: new THREE.Vector3(0.5, 0.6, -0.6).normalize() },
     uTime: { value: 0 },
+    uDusk: { value: 1.0 },
     uInvProj: { value: new THREE.Matrix4() },
     uCamRot: { value: new THREE.Matrix3() },
   };
@@ -481,6 +488,9 @@ export function createSky() {
     },
     setTime(t) {
       uniforms.uTime.value = t;
+    },
+    setDusk(v) {
+      uniforms.uDusk.value = v;
     },
   };
 }
