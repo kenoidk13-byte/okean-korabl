@@ -58,7 +58,16 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.055;
 controls.minDistance = 10;
 controls.maxDistance = 220;
-controls.maxPolarAngle = Math.PI * 0.57;
+controls.enablePan = false;
+controls.enableZoom = false;
+// Кадр зафиксирован: только вращение панорамы на 360° по горизонтали, без наклона вверх/вниз.
+// Значение равно полярному углу стартового кадра (36, 13.5, -44) -> (0, 11.4, 0),
+// поэтому блокировка не сдвигает линию горизонта.
+const LOCKED_POLAR = Math.acos((13.5 - 11.4) / Math.hypot(36, 44));
+controls.minPolarAngle = LOCKED_POLAR;
+controls.maxPolarAngle = LOCKED_POLAR;
+controls.minAzimuthAngle = -Infinity;
+controls.maxAzimuthAngle = Infinity;
 controls.autoRotate = true;
 controls.autoRotateSpeed = 0.22;
 

@@ -209,30 +209,37 @@ float fbm3(vec2 p) {
   return v / 0.875;
 }
 
-void addCapillary(inout vec2 g, vec2 p, float t, vec2 dir, float fr, float amp, float phase, float fw, float decay, float phMod) {
-  float w = clamp(1.0 - fw * fr * 0.45, 0.0, 1.0) * exp(-decay);
+void addCapillary(inout vec2 g, vec2 p, float t, vec2 dir, float fr, float amp, float phase,
+                  vec2 fp, float decay, float phMod, inout float varLost) {
+  // Anisotropic footprint along the wavelet's phase direction: fade out any
+  // capillary whose wavelength approaches the pixel footprint (Nyquist filter),
+  // so sub-pixel ripples never alias into jagged "teeth" on the sun glitter road.
+  float foot = dot(abs(dir), fp);
+  float w = smoothstep(1.25, 0.35, fr * foot) * exp(-decay);
+  varLost += 0.5 * amp * amp * (1.0 - w * w);
   if (w <= 0.002) return;
   float ph = dot(p, dir) * fr + t * sqrt(9.81 * fr) + phase + phMod;
   g += dir * cos(ph) * amp * w;
 }
 
 // Multi-scale capillary normal perturbation with footprint AA and phase decorrelation
-vec3 rippleNormal(vec2 p, float t, float camDist, float fw) {
+vec3 rippleNormal(vec2 p, float t, float camDist, vec2 fp, float fw, out float varLost) {
   vec2 g = vec2(0.0);
+  varLost = 0.0;
   float phMod = (skyNoise(p * 0.21) - 0.5) * 5.2; // breaks sine-grating periodicity (1 lookup for all wavelets)
   float d2 = exp(-camDist * 0.004), d3 = exp(-camDist * 0.011);
 
-  addCapillary(g, p, t, vec2(0.94, 0.34), 1.9, 0.016, 0.0, fw, camDist * 0.0012, phMod);
-  addCapillary(g, p, t, vec2(0.42, -0.91), 2.8, 0.014, 1.7, fw, camDist * 0.0018, phMod * 1.3);
-  addCapillary(g, p, t, vec2(-0.31, 0.95), 4.1, 0.013, 3.1, fw, camDist * 0.0028, phMod * 0.8);
-  addCapillary(g, p, t, vec2(-0.91, -0.41), 5.7, 0.013, 0.6, fw, camDist * 0.0045, phMod * 1.6);
-  addCapillary(g, p, t, vec2(0.72, 0.69), 8.3, 0.013, 2.4, fw, camDist * 0.008, phMod * 1.1);
-  addCapillary(g, p, t, vec2(-0.68, 0.73), 11.6, 0.013, 4.2, fw, camDist * 0.014, phMod * 2.0);
-  addCapillary(g, p, t, vec2(0.99, -0.12), 16.2, 0.014, 5.5, fw, camDist * 0.022, phMod * 1.4);
-  addCapillary(g, p, t, vec2(-0.12, -0.99), 22.5, 0.014, 1.2, fw, camDist * 0.035, phMod * 2.4);
+  addCapillary(g, p, t, vec2(0.94, 0.34), 1.9, 0.016, 0.0, fp, camDist * 0.0012, phMod, varLost);
+  addCapillary(g, p, t, vec2(0.42, -0.91), 2.8, 0.014, 1.7, fp, camDist * 0.0018, phMod * 1.3, varLost);
+  addCapillary(g, p, t, vec2(-0.31, 0.95), 4.1, 0.013, 3.1, fp, camDist * 0.0028, phMod * 0.8, varLost);
+  addCapillary(g, p, t, vec2(-0.91, -0.41), 5.7, 0.013, 0.6, fp, camDist * 0.0045, phMod * 1.6, varLost);
+  addCapillary(g, p, t, vec2(0.72, 0.69), 8.3, 0.013, 2.4, fp, camDist * 0.008, phMod * 1.1, varLost);
+  addCapillary(g, p, t, vec2(-0.68, 0.73), 11.6, 0.013, 4.2, fp, camDist * 0.014, phMod * 2.0, varLost);
+  addCapillary(g, p, t, vec2(0.99, -0.12), 16.2, 0.014, 5.5, fp, camDist * 0.022, phMod * 1.4, varLost);
+  addCapillary(g, p, t, vec2(-0.12, -0.99), 22.5, 0.014, 1.2, fp, camDist * 0.035, phMod * 2.4, varLost);
   // Extra near-field micro-wavelets (2-5 px scale in foreground)
-  addCapillary(g, p, t, vec2(0.58, -0.81), 30.0, 0.013, 3.8, fw, camDist * 0.055, phMod * 3.1);
-  addCapillary(g, p, t, vec2(-0.77, -0.64), 41.0, 0.012, 2.9, fw, camDist * 0.085, phMod * 1.9);
+  addCapillary(g, p, t, vec2(0.58, -0.81), 30.0, 0.013, 3.8, fp, camDist * 0.055, phMod * 3.1, varLost);
+  addCapillary(g, p, t, vec2(-0.77, -0.64), 41.0, 0.012, 2.9, fp, camDist * 0.085, phMod * 1.9, varLost);
 
   // Flowing gradient-noise chop (2 octaves, finite differences; boosted near camera)
   vec2 drift1 = vec2(t * 0.38, -t * 0.24);
@@ -264,12 +271,14 @@ float D_GGX(float NoH, float rough) {
 void main() {
   float camDist = length(cameraPosition - vWorldPos);
   float detailFade = exp(-camDist * 0.0045);
-  float fw = max(fwidth(vWorldPos.x), fwidth(vWorldPos.z)) + 1e-4;
+  vec2 fp = fwidth(vWorldPos.xz) + 1e-4;
+  float fw = max(fp.x, fp.y);
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
   vec3 M = normalize(uMoonDir);
   vec3 macroN = normalize(vNormal);
-  vec3 microN = rippleNormal(vWorldPos.xz, uTime, camDist, fw);
+  float varLost;
+  vec3 microN = rippleNormal(vWorldPos.xz, uTime, camDist, fp, fw, varLost);
   float microStrength = mix(0.65, 1.22, detailFade);
   vec3 N = normalize(macroN + vec3(microN.x, 0.0, microN.z) * microStrength);
 
@@ -311,24 +320,44 @@ void main() {
 
   vec3 col = mix(body, reflection, fres);
 
+  // Specular anti-aliasing: slope variance of filtered-out capillary ripples
+  // widens the glitter lobes instead of letting sub-pixel normals produce
+  // single-pixel bright "teeth" along wave crests.
+  float lostVar = varLost * microStrength * microStrength;
+  float specAA = clamp(sqrt(lostVar) * 60.0 + fw * 4.0, 0.0, 1.0);
+
   // Direct sun dual-lobe specular + sparkling sun glitter road on wave facets (HDR bounded)
   vec3 H = normalize(V + L);
   float NoH = max(dot(N, H), 0.0);
-  float rough = mix(0.030, 0.075, clamp(vSteep * 0.5, 0.0, 1.0));
-  float spec = min(D_GGX(NoH, rough) * 0.004, 12.0) + pow(NoH, 520.0) * 2.2 + pow(NoH, 80.0) * 0.018;
+  float rough0 = mix(0.030, 0.075, clamp(vSteep * 0.5, 0.0, 1.0));
+  float rough = sqrt(rough0 * rough0 + lostVar * 10.0);
+  // Exponent/energy compensation: widening a specular lobe divides its integral
+  // by ~exponent, so scale amplitude proportionally to keep total glitter energy
+  // (and overall water brightness) identical to the unfiltered shader.
+  float spExp = mix(520.0, 48.0, specAA);
+  float srExp = mix(160.0, 20.0, specAA);
+  float spec = min(D_GGX(NoH, rough) * 0.004, 12.0)
+             + pow(NoH, spExp) * (2.2 * spExp / 520.0)
+             + pow(NoH, mix(80.0, 28.0, specAA)) * (0.018 * mix(80.0, 28.0, specAA) / 80.0);
   col += uSunColor * spec * NoL * (0.15 + 0.85 * fres) * 1.4;
 
   float RdotL = max(dot(R, L), 0.0);
-  float sunRoad = pow(RdotL, 160.0) * 1.5 + pow(RdotL, 48.0) * 0.08;
+  float sunRoad = pow(RdotL, srExp) * (1.5 * srExp / 160.0)
+                + pow(RdotL, mix(48.0, 20.0, specAA)) * (0.08 * mix(48.0, 20.0, specAA) / 48.0);
   col += uSunColor * sunRoad * smoothstep(-0.035, 0.06, L.y) * (0.35 + 0.65 * clamp(NoL * 3.0, 0.0, 1.0)) * 1.35;
 
   // Moonlight silver road on water at night (tight sparkling lobes, dark sea between glints)
   if (uMoonStrength > 0.005) {
     vec3 Hm = normalize(V + M);
     float mNoH = max(dot(N, Hm), 0.0);
-    float mSpec = pow(mNoH, 900.0) * 0.55 + pow(mNoH, 260.0) * 0.06 + pow(mNoH, 70.0) * 0.003;
+    float msExp = mix(900.0, 160.0, specAA), ms2Exp = mix(260.0, 70.0, specAA);
+    float mSpec = pow(mNoH, msExp) * (0.55 * msExp / 900.0)
+                + pow(mNoH, ms2Exp) * (0.06 * ms2Exp / 260.0)
+                + pow(mNoH, 70.0) * 0.003;
     float RdotM = max(dot(R, M), 0.0);
-    float moonRoad = pow(RdotM, 420.0) * 0.45 + pow(RdotM, 140.0) * 0.018;
+    float mrExp = mix(420.0, 90.0, specAA), mr2Exp = mix(140.0, 48.0, specAA);
+    float moonRoad = pow(RdotM, mrExp) * (0.45 * mrExp / 420.0)
+                   + pow(RdotM, mr2Exp) * (0.018 * mr2Exp / 140.0);
     col += vec3(0.55, 0.72, 1.0) * (mSpec + moonRoad) * uMoonStrength * 0.75;
   }
 
