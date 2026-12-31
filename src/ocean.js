@@ -76,8 +76,9 @@ const WAVE_GLSL = PARAMS.map((w) => `
 `).join('');
 
 // Static non-uniform grid centered on the camera focus: ~0.20 m cells in the foreground,
-// smoothly expanding toward a 1850 m rim (well inside camera far plane) so fog saturates.
-function createGradedGrid(halfSize = 1850, segments = 512, centerStep = 0.20, power = 5.0) {
+// smoothly expanding to a 24 km rim so its depression from camera height is < 1 px
+// and the sea meets the true astronomical horizon with no gap for the sun to leak through.
+function createGradedGrid(halfSize = 24000, segments = 512, centerStep = 0.20, power = 5.0) {
   const aLin = centerStep * (segments / 2);
   const bPow = halfSize - aLin;
   const n = segments + 1;
@@ -396,16 +397,15 @@ void main() {
   vec3 foamCol = uFoamLight * foamShade + reflection * 0.12;
   col = mix(col, foamCol, foam * 0.88);
 
-  // Atmospheric perspective with a straight, seamless horizon: no hard distance
-  // clamp (which would draw a curved saturation ring across the sea). Fog approaches
-  // 1.0 smoothly with distance, and reaches it exactly at the geometric horizon
-  // (down -> 0), where skyAtmosphere matches the sky dome bit-for-bit.
-  float fog = clamp((1.0 - exp(-pow(camDist * uFogDensity, 2.0))) * 1.0000004, 0.0, 1.0);
+  // Atmospheric perspective with a crisp, straight sea horizon: fog rises smoothly
+  // with distance (no hard clamp -> no curved saturation ring), but asymptotes to
+  // 0.86 of the sky haze rather than matching it bit-for-bit. That leaves ~14%
+  // of the darker sea surface at the far rim, giving the sky/sea boundary a natural
+  // physical contrast instead of washing the horizon line away.
+  float fog = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
   vec3 toFrag = vWorldPos - cameraPosition;
-  float down = max(cameraPosition.y, 0.0) / max(length(toFrag.xz), 1.0);
-  fog = mix(1.0, fog, smoothstep(0.0, 0.006, down));
   vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
-  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime);
+  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.86;
   col = mix(col, horizonFog, fog);
 
   gl_FragColor = vec4(col, 1.0);
@@ -426,7 +426,7 @@ export function createOcean({ sunDir, sunColor }) {
     uRes: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
   };
 
-  const geometry = createGradedGrid(1850, 512, 0.20, 5.0);
+  const geometry = createGradedGrid(24000, 512, 0.20, 5.0);
   const material = new THREE.ShaderMaterial({
     uniforms,
     vertexShader: VERTEX,

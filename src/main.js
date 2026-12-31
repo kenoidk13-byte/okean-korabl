@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js';
-import { createOcean } from './ocean.js?v=20261231_fix';
+import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_hor';
+import { createOcean } from './ocean.js?v=20261231_hor';
 import { createInstancing } from './instancing.js';
 import { createPostFX } from './postfx.js';
 import { createOceanSound } from './sound.js';
@@ -52,7 +52,7 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x6d7c88, 0.0008);
 
-const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.25, 4200);
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.25, 40000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.055;
