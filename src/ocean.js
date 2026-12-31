@@ -336,12 +336,12 @@ void main() {
   R.y = max(R.y, 0.004);
   R = normalize(R);
   vec3 reflection = skyColor(R, L, M, uTime, false) * 0.92;
-  // Low sun paints the horizon sky strongly amber; real sea water scatters and
-  // absorbs part of that warm reflection, so desaturate only the sunlit far
-  // reflection slightly (daytime and near water stay untouched).
+  // Low sun paints the horizon sky strongly amber; water absorbs a little of
+  // that warmth, so cool the sunlit reflection slightly away from the skyline,
+  // while keeping the grazing reflection at the horizon itself true to the sky.
   float reflLum = dot(reflection, vec3(0.2126, 0.7152, 0.0722));
-  reflection = mix(reflection, reflLum * vec3(0.92, 0.99, 1.09),
-                   0.45 * (1.0 - smoothstep(0.02, 0.32, L.y)) * smoothstep(60.0, 700.0, camDist));
+  reflection = mix(reflection, reflLum * vec3(0.94, 0.99, 1.07),
+                   0.40 * (1.0 - smoothstep(0.02, 0.30, L.y)) * smoothstep(80.0, 600.0, camDist));
 
   // Water body: absorption + subsurface scattering + caustics, scaled by daylight
   vec3 deepCol = vec3(0.0018, 0.015, 0.032);
@@ -440,10 +440,9 @@ void main() {
   float fog = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
   vec3 toFrag = vWorldPos - cameraPosition;
   vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
-  vec3 fogRaw = skyAtmosphere(horizDir, L, M, uTime) * 0.84;
-  float fogLum = dot(fogRaw, vec3(0.2126, 0.7152, 0.0722));
-  vec3 horizonFog = mix(fogRaw, fogLum * vec3(0.91, 0.98, 1.10),
-                        0.25 * (1.0 - smoothstep(0.02, 0.32, L.y)));
+  // Asymptotes to 0.92 of the horizon sky: the same hue (grazing Fresnel
+  // reflection) and just enough radiance drop for a crisp, natural sea line.
+  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.92;
   col = mix(col, horizonFog, fog);
 
   // Statistical relief of unresolved distant swell. Past ~700 m the projected
@@ -459,7 +458,7 @@ void main() {
   // belongs to the visible sea surface, not to the haze band at the skyline,
   // where a low-frequency dark lobe would read as a strange stripe.
   float farSea = smoothstep(250.0, 700.0, camDist) * smoothstep(0.0, 0.0012, el)
-               * smoothstep(0.003, 0.055, el);
+               * smoothstep(0.003, 0.090, el);
   float warp = (skyNoise(az * 4.5 + vec2(uTime * 0.01, 0.0)) - 0.5) * 0.0024
              + (skyNoise(az * 15.0 - vec2(uTime * 0.02, 0.0)) - 0.5) * 0.0008;
   float ew = el + warp - uTime * 0.00018;
@@ -470,7 +469,7 @@ void main() {
              + (skyNoise(q1) - 0.5) * 0.32
              + (skyNoise(q2) - 0.5) * 0.18) * 2.0
              + 0.28 * sin(ew * 175.0 + skyNoise(az * 6.0) * 4.0);
-  col *= 1.0 + farSea * 0.30 * band;
+  col *= 1.0 + farSea * 0.18 * band;
 
   // Distant glitter lanes: unresolved wave facets scatter light into broken
   // horizontal streaks that survive haze up to the sea horizon.
@@ -478,7 +477,7 @@ void main() {
   float glintStreak = smoothstep(0.12, 0.75, band * 0.5 + 0.5);
   float glint = glintLane * (0.25 + 0.75 * glintStreak)
               * smoothstep(-0.03, 0.04, uSunDir.y) * smoothstep(0.0, 0.0010, el);
-  col += uSunColor * glint * 0.32 * farSea;
+  col += uSunColor * glint * 0.25 * farSea;
   float mGlintLane = pow(max(dot(az, normalize(uMoonDir.xz + vec2(1e-5, 0.0))), 0.0), 150.0);
   col += vec3(0.55, 0.72, 1.0) * mGlintLane * (0.25 + 0.75 * glintStreak)
        * uMoonStrength * 0.10 * farSea;
