@@ -273,11 +273,25 @@ vec3 skyStars(vec3 d, float sunH, float time, float px) {
     uv = vec2(d.x, d.y) / ad.z;
   }
 
-  const float CELLS = 46.0; // cells per face half-width -> ~65k cells on full sphere
+  // Faint Milky Way band: soft textured glow + denser star field along the
+  // galactic plane, with dark dust rifts. Kept dim so the night stays dark.
+  vec3 galN = normalize(vec3(0.70, 0.35, 0.62));
+  float galLat = abs(dot(d, galN));
+  float band = exp(-pow(galLat / 0.24, 2.0));
+  vec3 galU = normalize(cross(galN, vec3(0.0, 1.0, 0.0)));
+  vec3 galV = cross(galN, galU);
+  vec2 gp = vec2(dot(d, galU), dot(d, galV));
+  float mwTex = skyFbm(gp * 3.2 + vec2(2.1, 5.7));
+  float rift = smoothstep(0.36, 0.62, skyFbm(gp * 6.4 + vec2(9.3, 1.4)));
+  float mw = band * (0.35 + 0.65 * mwTex) * (1.0 - 0.55 * rift);
+  vec3 milkyWay = vec3(0.0018, 0.0020, 0.0025) * mw * dark * smoothstep(0.02, 0.14, d.y);
+
+  const float CELLS = 42.0; // cells per face half-width -> ~42k cells on full sphere
   vec2 p = uv * CELLS + vec2(11.3, 7.7);
   vec2 cell = floor(p);
   float h0 = skyHash(cell + axisN.xy * 13.1 + axisN.z * 29.7);
-  if (h0 > 0.24) return vec3(0.0); // sparse occupancy -> random, non-grid pattern
+  float occ = 0.055 + 0.065 * band; // naked-eye density, richer in the Milky Way
+  if (h0 > occ) return milkyWay;
 
   float r1 = skyHash(cell + 17.3 + axisN.z * 5.1);
   float r2 = skyHash(cell + 41.9 + axisN.y * 3.7);
@@ -290,20 +304,32 @@ vec3 skyStars(vec3 d, float sunH, float time, float px) {
   float ang = length(d - starDir);
   float rPix = ang / px;
 
-  // Power-law brightness: few bright stars, many faint pinpoint stars.
-  // Peak stays below bloom threshold -> crisp ~1 px points, no blobby halos.
-  float mag = pow(r3, 6.0);
-  float core = exp(-rPix * rPix * 4.5);
-  float tw = 0.94 + 0.06 * sin(time * (1.1 + 1.8 * r1) + r2 * 62.8);
+  // Steep power-law luminosity function: many faint pinpoints, few bright stars.
+  // Peak stays below bloom threshold -> crisp points, no blobby halos.
+  float lum = 0.002 + 0.78 * pow(r3, 14.0);
+  float sig = mix(0.48, 0.90, pow(r3, 6.0));
+  float core = exp(-rPix * rPix / (2.0 * sig * sig));
+  // Faint Airy-like halo only around the rare brightest stars
+  core += smoothstep(0.88, 0.99, r3) * 0.030 * exp(-rPix * rPix * 0.06);
 
-  // Color temperature: mostly neutral white, some warm / bluish
-  vec3 tint = mix(vec3(1.0, 0.86, 0.70), vec3(0.82, 0.90, 1.0), smoothstep(0.2, 0.8, fract(r1 * 7.3)));
-  tint = mix(vec3(1.0), tint, 0.55);
+  // Irregular scintillation: calm at zenith, noticeably stronger near horizon
+  float scint = 0.02 + 0.28 * (1.0 - smoothstep(0.03, 0.40, d.y));
+  float sc = sin(time * (2.1 + 3.7 * r1) + r2 * 62.8)
+           + 0.45 * sin(time * (5.3 + 6.1 * r2) + r3 * 41.3);
+  float tw = clamp(1.0 + scint * sc * 0.6, 0.55, 1.45);
 
-  // Atmospheric extinction near horizon (stars vanish near horizon first at dawn)
-  float extinct = smoothstep(0.02, 0.16, d.y) * mix(0.45, 1.0, smoothstep(0.03, 0.28, d.y));
-  float amp = (0.018 + 0.86 * mag) * tw * dark * extinct;
-  return tint * core * amp;
+  // Spectral classes: blue-white -> white -> warm yellow -> orange-red
+  float sp = fract(r1 * 7.31 + r2 * 3.17);
+  vec3 tint = mix(vec3(0.70, 0.80, 1.00), vec3(0.92, 0.95, 1.00), smoothstep(0.0, 0.25, sp));
+  tint = mix(tint, vec3(1.00, 0.98, 0.92), smoothstep(0.25, 0.65, sp));
+  tint = mix(tint, vec3(1.00, 0.80, 0.60), smoothstep(0.65, 1.00, sp));
+
+  // Airmass extinction and reddening toward the sea horizon
+  float airmass = 1.0 / max(d.y + 0.05, 0.05);
+  float extinct = exp(-0.20 * (airmass - 1.0)) * smoothstep(0.008, 0.06, d.y);
+  tint = mix(tint, tint * vec3(1.0, 0.75, 0.55), (1.0 - smoothstep(0.03, 0.25, d.y)) * 0.7);
+
+  return milkyWay + tint * core * (lum * tw * dark * extinct);
 }
 
 vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) {
