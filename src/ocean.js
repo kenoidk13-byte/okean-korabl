@@ -396,10 +396,7 @@ void main() {
   float down = max(cameraPosition.y, 0.0) / max(length(toFrag.xz), 1.0);
   fog = mix(1.0, fog, smoothstep(0.0, 0.006, down));
   vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
-  // Grazing sea reflects slightly less radiance than the sky just above it:
-  // a small scalar drop gives a crisp, straight sea line of the same hue
-  // (no fog thickening, no color/bloom/light changes).
-  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.90;
+  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime);
   col = mix(col, horizonFog, fog);
 
   gl_FragColor = vec4(col, 1.0);
