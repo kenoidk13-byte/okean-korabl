@@ -139,7 +139,9 @@ vec3 binormal = vec3(0.0, 0.0, 1.0);
 void addWave(vec2 d, float k, float a0, float q0, float c, float cell) {
   float lambda = 6.2831853 / k;
   // Nyquist-safe LOD from true grid cell size: fade waves the mesh cannot resolve
-  float lod = clamp((lambda - cell * 4.5) / (lambda * 0.75), 0.0, 1.0);
+  // with at least ~8 cells per wavelength, so interpolated vertex normals never
+  // fold into sharp specular teeth on distant crests.
+  float lod = clamp((lambda - cell * 8.0) / (lambda * 0.75), 0.0, 1.0);
   float a = a0 * uWaveScale * lod;
   float q = q0;
   float f = k * (dot(d, disp.xz) - c * uTime);
