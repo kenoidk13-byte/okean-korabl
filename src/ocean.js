@@ -398,6 +398,10 @@ void main() {
   vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
   vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime);
   col = mix(col, horizonFog, fog);
+  // Grazing sea radiance sits slightly below the sky just above it, giving a
+  // clear sky/water division. Scaling the finished color (fog and glints
+  // together) keeps specular teeth contrast unchanged.
+  col *= mix(1.0, 0.91, fog);
 
   gl_FragColor = vec4(col, 1.0);
 }
