@@ -293,10 +293,7 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     vec3 sRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir) + vec3(1e-5, 0.0, 0.0));
     vec3 sUp = cross(sunDir, sRight);
     float rAng = length(vec2(dot(d, sRight), dot(d, sUp) / squash));
-    // Analytic horizon occlusion: the disc is cut cleanly by the sea line,
-    // never lingering in the sub-pixel gap between the mesh rim and d.y = 0.
-    float horizonClip = smoothstep(-px * 0.4, px * 0.8, d.y);
-    float disk = (1.0 - smoothstep(SUN_R - px * 0.75, SUN_R + px * 0.75, rAng)) * horizonClip;
+    float disk = 1.0 - smoothstep(SUN_R - px * 0.75, SUN_R + px * 0.75, rAng);
     float discVis = smoothstep(-0.045, -0.005, sunH);
     // Warm golden sun disc: orange at the sea line -> bright golden-white aloft.
     vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH));
@@ -311,8 +308,7 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     vec3 mv = cross(mu, moonDir);
     vec2 mp = vec2(dot(d, mu), dot(d, mv));
     float mr = length(mp);
-    float mdisk = (1.0 - smoothstep(MOON_R - px * 0.75, MOON_R + px * 0.75, mr))
-                * smoothstep(-px * 0.4, px * 0.8, d.y);
+    float mdisk = 1.0 - smoothstep(MOON_R - px * 0.75, MOON_R + px * 0.75, mr);
     if (mdisk > 0.001) {
       vec2 p = mp / MOON_R;
       float r2 = min(dot(p, p), 1.0);
