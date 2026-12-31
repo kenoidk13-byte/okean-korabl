@@ -60,12 +60,11 @@ controls.minDistance = 10;
 controls.maxDistance = 220;
 controls.enablePan = false;
 controls.enableZoom = false;
-// Кадр зафиксирован: только вращение панорамы на 360° по горизонтали, без наклона вверх/вниз.
-// Значение равно полярному углу стартового кадра (36, 13.5, -44) -> (0, 11.4, 0),
-// поэтому блокировка не сдвигает линию горизонта.
-const LOCKED_POLAR = Math.acos((13.5 - 11.4) / Math.hypot(36, 44));
-controls.minPolarAngle = LOCKED_POLAR;
-controls.maxPolarAngle = LOCKED_POLAR;
+// Кадр зафиксирован по вертикали: мышь и касание вращают панораму только на 360°
+// по горизонтали, без наклона вверх/вниз. Не трогаем min/maxPolarAngle, чтобы
+// кинематографические перелёты камеры к Солнцу/Луне не дёргались по завершении.
+// Прямое отключение _rotateUp перекрывает все пути (мышь, тач, инерция демпфирования).
+controls._rotateUp = () => {};
 controls.minAzimuthAngle = -Infinity;
 controls.maxAzimuthAngle = Infinity;
 controls.autoRotate = true;
