@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_sunfix2';
+import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_twilight';
 import { createOcean } from './ocean.js';
 import { createInstancing } from './instancing.js';
 import { createPostFX } from './postfx.js';
@@ -171,8 +171,12 @@ function applyCelestialLighting() {
   const pal = skyPaletteJS(sunH);
 
   sampleStops(sunH, SUN_H_XS, SUN_H_COLS, sunColor);
-  const sunKeyI = sstep(sunH, -0.025, 0.16) * 3.3;
-  oceanSunColor.copy(sunColor).multiplyScalar(sstep(sunH, -0.03, 0.03));
+  // Direct sunlight follows the visible solar disc: atmospheric attenuation as
+  // the sun lowers, then extinction exactly as the disc crosses the horizon.
+  const sunOccl = sstep(sunH, -0.026, 0.026);
+  const airMass = 0.55 + 0.45 * sstep(sunH, 0.02, 0.28);
+  const sunKeyI = sunOccl * airMass * 3.3;
+  oceanSunColor.copy(sunColor).multiplyScalar(sstep(sunH, -0.026, 0.026));
 
   sunLight.position.copy(sunDir).multiplyScalar(95);
   sunLight.color.copy(sunColor);

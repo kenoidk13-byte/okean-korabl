@@ -47,8 +47,9 @@ const WARM = [
   [1.00, 0.92, 0.72],
 ];
 
-// Weight of solar warm azimuth glow at horizon
-const WARM_W = [0.0, 0.04, 0.20, 0.56, 0.80, 0.58, 0.18, 0.02];
+// Weight of solar warm azimuth glow at horizon (twilight afterglow fades fast
+// once the disc is below the horizon; only upper-atmosphere scattering remains)
+const WARM_W = [0.0, 0.015, 0.09, 0.42, 0.80, 0.58, 0.18, 0.02];
 
 function smoothstepJS(a, b, x) {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -201,7 +202,7 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   // Near the horizon its tight core is warm amber and extinguishes as the solar
   // disc sets, leaving the bright disc cleanly separated above the sea line.
   float sunDot = max(dot(dIn, sunDir), 0.0);
-  float sunVis = smoothstep(-0.09, 0.02, sunH);
+  float sunVis = smoothstep(-0.06, 0.02, sunH);
   float lowSun = 1.0 - smoothstep(0.02, 0.28, sunH);
   col += vec3(0.55, 0.18, 0.035) * pow(sunDot, 40.0) * (0.05 + 0.08 * lowSun) * sunVis * duskK;
   // Broad warm sky glow toward the sun (replaces the wide golden spread that
