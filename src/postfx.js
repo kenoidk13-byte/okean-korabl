@@ -33,7 +33,7 @@ export function createPostFX(renderer, scene, camera) {
   const output = new OutputPass();
   output.uniforms.uTime = { value: 0 };
   output.uniforms.uVignette = { value: 0.34 };
-  output.uniforms.uGrain = { value: 0.028 };
+  output.uniforms.uGrain = { value: 0.0 };
   output.uniforms.uInvRes = { value: new THREE.Vector2(1 / (size.x * pr), 1 / (size.y * pr)) };
   // x: strength (0..1), y: reduceMul, z: spanMax (px), w: early-out min luma delta
   output.uniforms.uFxaa = { value: new THREE.Vector4(1.0, 1 / 16, 6.0, 0.035) };
