@@ -208,8 +208,8 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
   // a large bloated solar disc used to feed into bloom, with a physical disc).
   col += mix(vec3(1.0, 0.38, 0.10), vec3(1.0, 0.82, 0.55), smoothstep(0.04, 0.32, sunH))
        * pow(sunDot, 18.0) * 0.095 * sunVis * duskK;
-  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.38 * sunVis * duskK;
-  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 0.32 * sunVis * duskK;
+  col += mix(vec3(1.0, 0.26, 0.04), vec3(1.0, 0.78, 0.46), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 420.0) * 0.62 * sunVis * duskK;
+  col += mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.88, 0.66), smoothstep(0.04, 0.32, sunH)) * pow(sunDot, 7000.0) * 1.25 * sunVis * duskK;
 
   // Lunar halo — strictly synced with moon visibility (fades at dawn, strengthens in dark)
   float moonVis = skyMoonVis(sunH, moonDir.y);
@@ -302,16 +302,16 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     vec2 sp = vec2(dot(d, sRight), dot(d, sUp) / squash);
     float rAng = length(sp);
     float discVis = smoothstep(-0.045, -0.005, sunH);
-    // Crisp photosphere: 1-pixel analytic edge, limb darkening and fine
-    // granulation; the broad atmospheric aureole lives in skyAtmosphere.
+    // Defined photosphere with a clean (not razor-cut) edge, limb darkening
+    // and fine granulation; the luminous corona lives in skyAtmosphere + bloom.
     float rNorm = rAng / SUN_R;
     float nz = sqrt(max(0.0, 1.0 - min(rNorm * rNorm, 1.0)));
-    float core = 1.0 - smoothstep(SUN_R - px * 0.75, SUN_R + px * 0.75, rAng);
+    float core = 1.0 - smoothstep(SUN_R * 0.92, SUN_R * 1.12, rAng);
     float limb = mix(0.45, 1.0, pow(nz, 0.55));
     float gran = skyFbm(sp / SUN_R * 7.5 + vec2(1.7, 3.1)) - 0.5;
-    vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH)) * 0.17;
-    vec3 photo = sunCore * limb * (1.0 + 0.18 * gran);
-    float skirt = exp(-pow(max(rNorm, 0.0) / 1.08, 2.0)) * 0.015;
+    vec3 sunCore = mix(vec3(10.0, 2.5, 0.60), vec3(16.0, 13.5, 9.5), smoothstep(0.015, 0.30, sunH)) * 0.19;
+    vec3 photo = sunCore * limb * (1.0 + 0.10 * gran);
+    float skirt = exp(-pow(max(rNorm, 0.0) / 1.30, 2.0)) * 0.075;
     col = mix(col, photo, core * discVis) + sunCore * skirt * (1.0 - core) * discVis;
   }
 
