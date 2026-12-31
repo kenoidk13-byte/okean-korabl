@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_sea';
-import { createOcean } from './ocean.js?v=20261231_sea';
+import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_smooth';
+import { createOcean } from './ocean.js?v=20261231_smooth';
 import { createInstancing } from './instancing.js';
 import { createPostFX } from './postfx.js';
 import { createOceanSound } from './sound.js';
@@ -100,6 +100,7 @@ scene.add(sky.mesh);
 // World (open ocean — no ship, no rocks, no debris)
 // ---------------------------------------------------------------------------
 const ocean = createOcean({ sunDir, sunColor });
+ocean.setSize(window.innerWidth, window.innerHeight, camera.projectionMatrix.elements[5] * 0.5 * window.innerHeight);
 scene.add(ocean.mesh);
 
 const inst = createInstancing();
@@ -491,7 +492,7 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
   postfx.setSize(w, h);
-  ocean.setSize(w, h);
+  ocean.setSize(w, h, camera.projectionMatrix.elements[5] * 0.5 * h);
 });
 
 // ---------------------------------------------------------------------------

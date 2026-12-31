@@ -186,6 +186,7 @@ uniform float uMoonStrength;
 uniform float uWaveScale;
 uniform float uFogDensity;
 uniform vec3 uFoamLight;
+uniform float uFocal;
 
 varying vec3 vWorldPos;
 varying vec3 vNormal;
@@ -237,7 +238,6 @@ vec3 rippleNormal(vec2 p, float t, float camDist, vec2 fp, float fw, out float v
   vec2 g = vec2(0.0);
   varLost = 0.0;
   float phMod = (skyNoise(p * 0.21) - 0.5) * 5.2; // breaks sine-grating periodicity (1 lookup for all wavelets)
-  float d2 = exp(-camDist * 0.004), d3 = exp(-camDist * 0.011);
 
   addCapillary(g, p, t, vec2(0.94, 0.34), 1.9, 0.016, 0.0, fp, camDist * 0.0012, phMod, varLost);
   addCapillary(g, p, t, vec2(0.42, -0.91), 2.8, 0.014, 1.7, fp, camDist * 0.0018, phMod * 1.3, varLost);
@@ -251,26 +251,14 @@ vec3 rippleNormal(vec2 p, float t, float camDist, vec2 fp, float fw, out float v
   addCapillary(g, p, t, vec2(0.58, -0.81), 30.0, 0.013, 3.8, fp, camDist * 0.055, phMod * 3.1, varLost);
   addCapillary(g, p, t, vec2(-0.77, -0.64), 41.0, 0.012, 2.9, fp, camDist * 0.085, phMod * 1.9, varLost);
 
-  // Flowing gradient-noise chop (2 octaves, finite differences; boosted near camera).
-  // Rotate the square value-noise lattice off screen axes so its derivative
-  // cannot produce square/diamond ripples in reflections and glints.
-  vec2 drift1 = vec2(t * 0.38, -t * 0.24);
-  float e1 = max(0.09, fw * 0.9);
-  vec2 q1 = (p + drift1) * 0.85;
-  float n0a = skyNoise(vec2(0.7986 * q1.x - 0.6018 * q1.y, 0.6018 * q1.x + 0.7986 * q1.y));
-  float nxa = skyNoise(vec2(0.7986 * (q1.x + e1 * 0.85) - 0.6018 * q1.y, 0.6018 * (q1.x + e1 * 0.85) + 0.7986 * q1.y));
-  float nza = skyNoise(vec2(0.7986 * q1.x - 0.6018 * (q1.y + e1 * 0.85), 0.6018 * q1.x + 0.7986 * (q1.y + e1 * 0.85)));
-  g += vec2(nxa - n0a, nza - n0a) / e1 * 0.052 * clamp(1.0 - fw * 0.5, 0.0, 1.0) * (0.35 + 0.65 * d2);
-
-  if (fw < 0.35) {
-    vec2 drift2 = vec2(-t * 0.52, t * 0.31);
-    float e2 = max(0.05, fw * 1.6);
-    vec2 q2 = (p - drift2) * 3.4;
-    float n0b = skyNoise(vec2(0.5299 * q2.x + 0.8480 * q2.y, -0.8480 * q2.x + 0.5299 * q2.y));
-    float nxb = skyNoise(vec2(0.5299 * (q2.x + e2 * 3.4) + 0.8480 * q2.y, -0.8480 * (q2.x + e2 * 3.4) + 0.5299 * q2.y));
-    float nzb = skyNoise(vec2(0.5299 * q2.x + 0.8480 * (q2.y + e2 * 3.4), -0.8480 * q2.x + 0.5299 * (q2.y + e2 * 3.4)));
-    g += vec2(nxb - n0b, nzb - n0b) / e2 * 0.022 * clamp(1.0 - fw * 2.0, 0.0, 1.0) * d3;
-  }
+  // Lattice-free flowing chop: rotated, footprint-filtered wavelets. No value-noise
+  // grid or finite-difference step remains anywhere in the normal, so no square or
+  // pixel-aligned ripple can appear on screen.
+  float chopVar = 0.0;
+  addCapillary(g, p + vec2(t * 0.45, -t * 0.28), 0.0, vec2(0.81, 0.59), 0.85, 0.030, 0.4, fp, camDist * 0.0006, phMod, chopVar);
+  addCapillary(g, p + vec2(-t * 0.32, t * 0.51), 0.0, vec2(-0.53, 0.85), 1.45, 0.024, 2.1, fp, camDist * 0.0011, phMod * 1.4, chopVar);
+  addCapillary(g, p + vec2(t * 0.22, t * 0.37), 0.0, vec2(0.29, -0.96), 2.35, 0.018, 4.3, fp, camDist * 0.0018, phMod * 0.9, chopVar);
+  addCapillary(g, p + vec2(-t * 0.48, -t * 0.19), 0.0, vec2(-0.92, -0.39), 3.60, 0.014, 1.2, fp, camDist * 0.0026, phMod * 1.7, chopVar);
 
   return normalize(vec3(-g.x, 1.0, -g.y));
 }
@@ -285,7 +273,15 @@ float D_GGX(float NoH, float rough) {
 void main() {
   float camDist = length(cameraPosition - vWorldPos);
   float detailFade = exp(-camDist * 0.0045);
-  vec2 fp = fwidth(vWorldPos.xz) + 1e-4;
+  // Smooth analytic pixel footprint on the water plane (no fwidth: on a graded
+  // mesh fwidth is constant per triangle and produces blocky filtering seams).
+  vec3 toFragA = vWorldPos - cameraPosition;
+  float distF = max(length(toFragA), 1.0);
+  float elevF = max(-toFragA.y / distF, 0.002);
+  float pxPerM = distF / uFocal;
+  vec2 fwd = normalize(toFragA.xz + vec2(1e-5, 0.0));
+  vec2 rgt = vec2(-fwd.y, fwd.x);
+  vec2 fp = abs(rgt) * pxPerM + abs(fwd) * min(pxPerM / elevF, pxPerM * 45.0) + 1e-4;
   float fw = max(fp.x, fp.y);
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
@@ -307,6 +303,11 @@ void main() {
   R.y = max(R.y, 0.004);
   R = normalize(R);
   vec3 reflection = skyColor(R, L, M, uTime, false) * 0.92;
+  // Roughness-aware sky reflection: at grazing angles sub-pixel wave slopes
+  // average the sky, so blend sharp sky features toward the smooth atmosphere
+  // (no single-pixel reflection spikes, softer and more physical glints).
+  float reflBlur = clamp(0.55 * smoothstep(0.14, 0.015, NoV) + 0.35 * smoothstep(0.4, 8.0, fw), 0.0, 0.88);
+  reflection = mix(reflection, skyAtmosphere(R, L, M, uTime) * 0.92, reflBlur);
 
   // Water body: absorption + subsurface scattering + caustics, scaled by daylight
   vec3 deepCol = vec3(0.0018, 0.015, 0.032);
@@ -405,7 +406,7 @@ void main() {
   float fog = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
   vec3 toFrag = vWorldPos - cameraPosition;
   vec3 horizDir = normalize(vec3(toFrag.x, 0.0, toFrag.z) + vec3(1e-5, 0.0, 0.0));
-  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.86;
+  vec3 horizonFog = skyAtmosphere(horizDir, L, M, uTime) * 0.90;
   col = mix(col, horizonFog, fog);
 
   // Statistical relief of unresolved distant swell. Past ~700 m the projected
@@ -441,6 +442,12 @@ void main() {
   col += vec3(0.55, 0.72, 1.0) * mGlintLane * (0.25 + 0.75 * glintStreak)
        * uMoonStrength * 0.10 * farSea;
 
+  // Thin atmospheric feather over the last ~2 px before the true horizon:
+  // softens the digital seam without washing out the sea line.
+  float elH = max(-normalize(vWorldPos - cameraPosition).y, 0.0);
+  col = mix(col, skyAtmosphere(horizDir, L, M, uTime),
+            0.55 * (1.0 - smoothstep(0.0, 0.0022, elH)) * smoothstep(150.0, 900.0, camDist));
+
   gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -454,9 +461,10 @@ export function createOcean({ sunDir, sunColor }) {
     uMoonDir: { value: new THREE.Vector3(0.4, 0.6, -0.6).normalize() },
     uDayFactor: { value: 1.0 },
     uMoonStrength: { value: 0.0 },
-    uFogDensity: { value: 0.00215 },
+    uFogDensity: { value: 0.0065 },
     uFoamLight: { value: new THREE.Color(0.8, 0.85, 0.9) },
     uRes: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
+    uFocal: { value: 0.5 * window.innerHeight * 2.35585 },
   };
 
   const geometry = createGradedGrid(24000, 512, 0.20, 5.0);
@@ -476,7 +484,10 @@ export function createOcean({ sunDir, sunColor }) {
     mesh,
     uniforms,
     setTime(t) { uniforms.uTime.value = t; },
-    setSize(w, h) { uniforms.uRes.value.set(w, h); },
+    setSize(w, h, focal) {
+      uniforms.uRes.value.set(w, h);
+      if (focal) uniforms.uFocal.value = focal;
+    },
     setWaveScale(s) { uniforms.uWaveScale.value = s; },
     setSun(dir, color) {
       uniforms.uSunDir.value.copy(dir);
