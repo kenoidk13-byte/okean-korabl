@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20270101_scattering';
 import { createVolumetricLighting } from './volumetric.js?v=20270101_volumetric';
-import { createOcean } from './ocean.js?v=20270101_water_optics';
+import { createOcean } from './ocean.js?v=20270101_no_teeth';
 import { createPlanarReflection } from './waterReflection.js?v=20270101_water_optics';
 import { createGerstnerSimulation } from './gerstnerSim.js?v=20270101_gerstner_sim';
 import { createInstancing } from './instancing.js?v=20270101_feather_glsl';
@@ -180,6 +180,66 @@ function computeCelestials(hour) {
   moonAtHour(hour, moonDir);
 }
 
+// ---------------------------------------------------------------------------
+// Camera azimuth schedule: the view pans SLOWER than the sky, so the Sun and
+// Moon visibly rise on the left, arc across the frame and set on the right
+// instead of being pinned to the centre by an azimuth-locked chase camera.
+// Handoffs between sunset and moonrise / moonset and sunrise are smooth, never
+// a 180-degree whip at twilight. Camera height, pitch and horizon are fixed.
+// ---------------------------------------------------------------------------
+const _tmpDir = new THREE.Vector3();
+const azOf = (fn, h) => Math.atan2(fn(h, _tmpDir).x, fn(h, _tmpDir).z);
+const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+const smooth01 = (t) => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+
+function findAltitudeCrossing(fn, from, to, rising) {
+  const steps = 240;
+  let prev = fn(from, _tmpDir).y;
+  for (let i = 1; i <= steps; i++) {
+    const h = from + ((to - from) * i) / steps;
+    const y = fn(h, _tmpDir).y;
+    if (rising ? prev <= 0 && y > 0 : prev >= 0 && y < 0) {
+      return from + ((to - from) * (i - 1 + prev / (prev - y))) / steps;
+    }
+    prev = y;
+  }
+  return rising ? to : from;
+}
+
+const MOONRISE_H = findAltitudeCrossing(moonAtHour, 18, 22, true);
+const MOONSET_H = findAltitudeCrossing(moonAtHour, 3, 6, false);
+const MOON_FOLLOW_END_H = MOONSET_H - 2.5;
+const SUNRISE_AZ = azOf(sunAtHour, SUNRISE_H);
+const SUNSET_AZ = azOf(sunAtHour, SUNSET_H);
+const MOONRISE_AZ = azOf(moonAtHour, MOONRISE_H);
+const MOON_HANDOFF_AZ = azOf(moonAtHour, MOON_FOLLOW_END_H);
+
+function desiredCameraAzimuth(hour) {
+  const h = ((hour % 24) + 24) % 24;
+  const DAY_LEAD = 0.38;   // ~22 deg: sun rises left of centre, sets right of centre
+  const NIGHT_LEAD = 0.35; // ~20 deg: same for the moon
+  if (h >= SUNRISE_H && h <= SUNSET_H) {
+    const p = (h - SUNRISE_H) / (SUNSET_H - SUNRISE_H);
+    return azOf(sunAtHour, h) + THREE.MathUtils.lerp(-DAY_LEAD, DAY_LEAD, p);
+  }
+  if (h > SUNSET_H && h < MOONRISE_H) {
+    const from = SUNSET_AZ + DAY_LEAD;
+    const to = MOONRISE_AZ - NIGHT_LEAD;
+    return from + angleDiff(to, from) * smooth01((h - SUNSET_H) / (MOONRISE_H - SUNSET_H));
+  }
+  const nightEnd = MOON_FOLLOW_END_H + 24;
+  if (h >= MOONRISE_H || h <= MOON_FOLLOW_END_H) {
+    const hn = h >= MOONRISE_H ? h : h + 24;
+    const p = (hn - MOONRISE_H) / (nightEnd - MOONRISE_H);
+    return azOf(moonAtHour, hn) + THREE.MathUtils.lerp(-NIGHT_LEAD, NIGHT_LEAD, p);
+  }
+  // Pre-dawn handoff: moon sets out of frame on the right while the view turns
+  // gently toward the sunrise azimuth before the disc clears the sea.
+  const from = MOON_HANDOFF_AZ + NIGHT_LEAD;
+  const to = SUNRISE_AZ - DAY_LEAD;
+  return from + angleDiff(to, from) * smooth01((h - MOON_FOLLOW_END_H) / (SUNRISE_H - MOON_FOLLOW_END_H));
+}
+
 // Smooth solar color vs altitude (red-orange on horizon -> warm gold -> white)
 const SUN_H_XS = [-0.03, 0.015, 0.07, 0.18, 0.45];
 const SUN_H_COLS = [
@@ -307,8 +367,7 @@ const state = {
   todScrub: null, // target hour from manual slider (smoothly followed)
 };
 
-// Smooth transitions (work even when simulation is paused; timed by wall clock)
-let timeTween = null; // { from, delta, target, start, dur }
+// Smooth camera transitions (timed by wall clock)
 let camTween = null;  // { fromPos, fromTarget, toPos, toTarget, start, dur }
 
 function formatClock(h) {
@@ -341,19 +400,6 @@ function updateCycleChip() {
   $('cycleChip').classList.toggle('on', state.autoCycle);
 }
 
-function computeFrameTargets(dir) {
-  const d = new THREE.Vector3(dir.x, 0, dir.z);
-  if (d.lengthSq() < 1e-6) d.set(-0.63, 0, 0.77);
-  d.normalize();
-  // Fixed slight upward pitch keeps the sea horizon at the same screen height
-  // across all times of day; only the azimuth turns toward the Sun or Moon.
-  const pitch = 0.040;
-  return {
-    pos: new THREE.Vector3(-d.x * 58, 13.5, -d.z * 58),
-    target: new THREE.Vector3(d.x * 40, 13.5 + Math.tan(pitch) * 98, d.z * 40),
-  };
-}
-
 function startCameraTween(toPos, toTarget, dur = 2.2) {
   camTween = {
     fromPos: camera.position.clone(),
@@ -380,32 +426,30 @@ function resetCamera(smooth = true) {
   }
 }
 
-// Smooth forward-in-time transition to target hour (sun always moves along its true arc)
+// Preset time switch: set the hour directly (never run the Sun/Moon backwards
+// or fast-forward 18 hours through midnight), then glide the camera smoothly
+// to the natural framing for that hour.
 function goToHour(targetHour, frameBody = true, cameraDurMax = 4.0) {
   targetHour = ((targetHour % 24) + 24) % 24;
-  let delta = ((targetHour - state.hour) % 24 + 24) % 24;
-  if (delta > 23.97) delta = 0;
-  // Keep the day/night cycle armed: the tween takes priority while it runs,
-  // then continuous time flow resumes without freezing at the chosen phase.
   state.todScrub = null;
-
-  if (delta > 0.002) {
-    const dur = THREE.MathUtils.clamp(2.4 + delta * 0.42, 2.8, 6.2);
-    timeTween = { from: state.hour, delta, target: targetHour, start: performance.now(), dur };
-  } else {
-    timeTween = null;
-    state.hour = targetHour;
-    computeCelestials(state.hour);
-    applyCelestialLighting();
-    updateTimeLabels(true);
-  }
+  state.hour = targetHour;
+  computeCelestials(state.hour);
+  applyCelestialLighting();
+  updateTimeLabels(true);
+  refreshEnvironment();
 
   if (frameBody) {
-    const tmpDir = new THREE.Vector3();
-    if (targetHour > 20.5 || targetHour < 5.0) moonAtHour(targetHour, tmpDir);
-    else sunAtHour(targetHour, tmpDir);
-    const ft = computeFrameTargets(tmpDir);
-    startCameraTween(ft.pos, ft.target, Math.min(timeTween ? timeTween.dur : 2.0, cameraDurMax));
+    const offX = camera.position.x - controls.target.x;
+    const offZ = camera.position.z - controls.target.z;
+    const radius = Math.hypot(offX, offZ) || 58;
+    const want = desiredCameraAzimuth(targetHour);
+    const toPos = new THREE.Vector3(
+      controls.target.x - Math.sin(want) * radius,
+      camera.position.y,
+      controls.target.z - Math.cos(want) * radius
+    );
+    startCameraTween(toPos, controls.target.clone(), Math.min(1.8, cameraDurMax));
+    manualCamUntil = performance.now() + 2200;
   }
 }
 
@@ -413,7 +457,6 @@ $('tod').addEventListener('input', (e) => {
   if (state.todScrub === null) $('tod').dataset.resumeCycle = state.autoCycle ? '1' : '0';
   state.todScrub = +e.target.value;
   state.autoCycle = false;
-  timeTween = null;
   updateCycleChip();
 });
 $('tod').addEventListener('change', () => {
@@ -431,7 +474,6 @@ document.querySelectorAll('.chip[data-tod]').forEach((el) => {
 
 $('cycleChip').addEventListener('click', () => {
   state.autoCycle = !state.autoCycle;
-  timeTween = null;
   state.todScrub = null;
   updateCycleChip();
 });
@@ -557,7 +599,6 @@ const clock = new THREE.Clock();
 let simTime = 0;
 let labelTimer = 0;
 let fpsAcc = 0, fpsFrames = 0, lastInstCount = -1;
-let lowFpsStreak = 0, qualityCooldown = 4, slowFrames = 0;
 
 computeCelestials(state.hour);
 applyCelestialLighting();
@@ -584,19 +625,8 @@ function animate() {
   let timeChanged = false;
   let forceLabels = false;
 
-  // 1. Smooth preset / N-key transition (runs even while paused)
-  if (timeTween) {
-    const s = Math.min((nowMs - timeTween.start) / (timeTween.dur * 1000), 1);
-    const e = easeInOutCubic(s);
-    state.hour = (timeTween.from + timeTween.delta * e) % 24;
-    if (s >= 1) {
-      state.hour = timeTween.target;
-      timeTween = null;
-      forceLabels = true;
-    }
-    timeChanged = true;
-  } else if (state.todScrub !== null) {
-    // 2. Smooth slider follow
+  // 1. Smooth slider follow
+  if (state.todScrub !== null) {
     let diff = ((state.todScrub - state.hour) % 24 + 24) % 24;
     if (diff > 12) diff -= 24;
     if (Math.abs(diff) < 0.004) {
@@ -608,7 +638,7 @@ function animate() {
     }
     timeChanged = true;
   } else if (state.autoCycle && !state.paused) {
-    // 3. Continuous day/night cycle
+    // 2. Continuous day/night cycle
     state.hour = (state.hour + (dt * state.cycleSpeed * 24) / DAY_LENGTH_SEC) % 24;
     timeChanged = true;
   }
@@ -616,7 +646,7 @@ function animate() {
   if (timeChanged) {
     computeCelestials(state.hour);
     applyCelestialLighting();
-    updateTimeLabels(forceLabels || !!timeTween || state.todScrub !== null);
+    updateTimeLabels(forceLabels || state.todScrub !== null);
     if ((Math.abs(sunDir.y - lastEnvSunH) > 0.020 || Math.abs(moonDir.y - lastEnvMoonY) > 0.030) && nowMs - lastEnvMs > 750) {
       refreshEnvironment();
     }
@@ -631,22 +661,18 @@ function animate() {
     camera.lookAt(controls.target);
     if (s >= 1) camTween = null;
   } else {
-    // Smooth horizontal tracking of the active celestial body: Sun from dawn to
-    // dusk, Moon through the night. Only azimuth changes — horizon height, wave
-    // lighting and exposure are untouched.
+    // Slow panoramic azimuth schedule: Sun/Moon rise on the left and set on the
+    // right across the frame, gentle twilight handoffs, fixed horizon/pitch.
     if (state.autoCamera && state.autoCycle && nowMs > manualCamUntil) {
-      // Switch at nautical twilight (-0.15): the camera reaches the sunrise
-      // azimuth before the disc clears the sea, and awaits moonrise at dusk.
-      const body = sunDir.y > -0.15 ? sunDir : moonDir;
-      const hLen = Math.hypot(body.x, body.z);
-      if (hLen > 0.05) {
-        const offX = camera.position.x - controls.target.x;
-        const offZ = camera.position.z - controls.target.z;
-        const radius = Math.hypot(offX, offZ);
+      const offX = camera.position.x - controls.target.x;
+      const offZ = camera.position.z - controls.target.z;
+      const radius = Math.hypot(offX, offZ);
+      if (radius > 0.05) {
         const cur = Math.atan2(offZ, offX);
-        const want = Math.atan2(-body.z, -body.x);
-        const diff = Math.atan2(Math.sin(want - cur), Math.cos(want - cur));
-        const a = cur + THREE.MathUtils.clamp(diff, -0.20 * dt, 0.20 * dt);
+        const viewAz = desiredCameraAzimuth(state.hour);
+        const want = Math.atan2(-Math.cos(viewAz), -Math.sin(viewAz));
+        const diff = angleDiff(want, cur);
+        const a = cur + THREE.MathUtils.clamp(diff, -0.09 * dt, 0.09 * dt);
         camera.position.x = controls.target.x + Math.cos(a) * radius;
         camera.position.z = controls.target.z + Math.sin(a) * radius;
         camera.lookAt(controls.target);
@@ -683,36 +709,16 @@ function animate() {
 
   // Stats (use real elapsed time, not clamped physics dt, so FPS is truthful)
   fpsAcc += Math.min(rawDt, 0.25); fpsFrames++;
-  if (rawDt > 0.0205 && rawDt < 0.2) slowFrames++;
   if (fpsAcc >= 0.5) {
     const fps = Math.round(fpsFrames / fpsAcc);
     $('fps').textContent = String(fps);
     $('calls').textContent = String(renderer.info.render.calls);
     $('tris').textContent = (renderer.info.render.triangles / 1000).toFixed(1) + 'k';
     syncInstCount();
-    // Adaptive quality: first drop HDR MSAA on sustained low FPS, then gently
-    // lower render scale (never up, so the view never flickers). FXAA always stays.
-    qualityCooldown = Math.max(0, qualityCooldown - fpsAcc);
-    if (qualityCooldown === 0) {
-      lowFpsStreak = (fps < 56 || slowFrames >= 3) ? lowFpsStreak + 1 : 0;
-      if (fps < 54 || slowFrames >= 4 || lowFpsStreak >= 2) {
-        if (postfx.samples > 2) {
-          postfx.setSamples(2);
-        } else if (postfx.samples > 0) {
-          postfx.setSamples(0);
-        } else if (renderer.getPixelRatio() > 0.85) {
-          const nextPr = Math.max(0.85, +(renderer.getPixelRatio() - 0.15).toFixed(2));
-          renderer.setPixelRatio(nextPr);
-          renderer.setSize(window.innerWidth, window.innerHeight);
-          postfx.setSize(window.innerWidth, window.innerHeight);
-        }
-        volumetric.setQuality(volumetric.uniforms.uStepCount.value > 8 ? 8 : 6);
-        if (ocean.setSimCount) ocean.setSimCount(Math.max(4, ocean.uniforms.uSimCount.value - 2));
-        lowFpsStreak = 0;
-        qualityCooldown = 2.0;
-      }
-    }
-    fpsAcc = 0; fpsFrames = 0; slowFrames = 0;
+    // Quality is FIXED forever: never drop HDR MSAA, render scale, volumetric
+    // steps or Gerstner components on low FPS. Downscaling / losing MSAA made
+    // bright capillary highlights alias into jagged "teeth" on wave crests.
+    fpsAcc = 0; fpsFrames = 0;
   }
 }
 
@@ -721,17 +727,17 @@ window.__ocean = {
   location: LOCATION,
   civilTwilight: { sunrise: SUNRISE_H, sunset: SUNSET_H, dawn: CIVIL_DAWN_H, dusk: CIVIL_DUSK_H },
   sunAltitudeAt(h) { return Math.asin(THREE.MathUtils.clamp(sunAltitudeSin(h), -1, 1)) * 180 / Math.PI; },
+  desiredCameraAzimuth,
   goToHour,
   setHour(h) {
     state.hour = ((h % 24) + 24) % 24;
-    timeTween = null;
     state.todScrub = null;
     computeCelestials(state.hour);
     applyCelestialLighting();
     updateTimeLabels(true);
     refreshEnvironment();
   },
-  isTransitioning: () => !!(timeTween || camTween || state.todScrub !== null),
+  isTransitioning: () => !!(camTween || state.todScrub !== null),
 };
 
 animate();

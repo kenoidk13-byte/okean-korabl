@@ -106,18 +106,18 @@
   button.act:hover { background: rgba(228,179,116,.14); border-color: rgba(228,179,116,.45); }
 
   #stats {
-    position: fixed; right: 18px; bottom: 16px; z-index: 10;
+    position: fixed; left: 30px; bottom: 30px; z-index: 10;
     padding: 8px 12px; border-radius: 8px; font-size: 10.5px;
     background: var(--panel); backdrop-filter: blur(14px);
     border: 1px solid var(--line); color: var(--muted);
     font-variant-numeric: tabular-nums; letter-spacing: .03em;
   }
-  #stats b { color: var(--accent); font-weight: 500; }
-  #hint {
-    position: fixed; left: 18px; bottom: 16px; z-index: 10;
-    font-size: 10.5px; color: rgba(232,226,213,.55); letter-spacing: .03em;
-    text-shadow: 0 1px 6px rgba(0,0,0,.6);
+  #credit {
+    position: fixed; right: 30px; bottom: 30px; z-index: 10;
+    font-size: 9.5px; color: rgba(232,226,213,.48); letter-spacing: .04em;
+    text-shadow: 0 1px 6px rgba(0,0,0,.6); white-space: nowrap;
   }
+  #stats b { color: var(--accent); font-weight: 500; }
   #fab {
     position: fixed; top: 18px; left: 18px; z-index: 9;
     display: none; align-items: center; gap: 7px; padding: 8px 12px;
@@ -129,7 +129,6 @@
   #fab.show { display: inline-flex; }
   @media (max-width: 640px) {
     #hud { width: calc(100% - 32px); top: 12px; left: 16px; max-height: calc(100vh - 24px); }
-    #hint { display: none; }
   }
 </style>
 <script type="importmap">
@@ -208,9 +207,9 @@
   </div>
 </div>
 
-<div id="hint">вращение · колесо — зум · N — время суток · M — звук · F — свернуть · H — панель · пробел — пауза · C — камера · R — сброс</div>
 <div id="stats"><b id="fps">--</b> fps · <span id="calls">--</span> draw · <span id="tris">--</span> тр. · <span id="inst">36</span> птиц</div>
+<div id="credit">© Architect13</div>
 
-<script type="module" src="./src/main.js?v=20270101_daynight"></script>
+<script type="module" src="./src/main.js?v=20270101_sky_arc3"></script>
 </body>
 </html>

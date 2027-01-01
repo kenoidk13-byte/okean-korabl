@@ -296,7 +296,9 @@ float D_GGX(float NoH, float rough) {
 void main() {
   float camDist = length(cameraPosition - vWorldPos);
   float detailFade = exp(-camDist * 0.0045);
-  vec2 fp = fwidth(vWorldPos.xz) + 1e-4;
+  // Minimum distance-derived footprint prevents fwidth from collapsing at mesh
+  // triangle seams near the camera (a source of isolated jagged crest teeth).
+  vec2 fp = max(fwidth(vWorldPos.xz), vec2(camDist * 0.00045)) + 1e-4;
   float fw = max(fp.x, fp.y);
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
