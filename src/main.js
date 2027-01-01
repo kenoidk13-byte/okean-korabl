@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20270101_scattering';
-import { createVolumetricLighting } from './volumetric.js?v=20270101_volumetric';
+import { createVolumetricLighting } from './volumetric.js?v=20270101_single_horizon';
 import { createOcean } from './ocean.js?v=20270101_no_teeth';
 import { createPlanarReflection } from './waterReflection.js?v=20270101_water_optics';
 import { createGerstnerSimulation } from './gerstnerSim.js?v=20270101_gerstner_sim';
@@ -364,11 +364,12 @@ const state = {
   cycleSpeed: 1.0,
   paused: false,
   autoCamera: true,
-  todScrub: null, // target hour from manual slider (smoothly followed)
+  todScrub: null, // target hour while the time-of-day slider is under the pointer
 };
 
-// Smooth camera transitions (timed by wall clock)
-let camTween = null;  // { fromPos, fromTarget, toPos, toTarget, start, dur }
+// Smooth transitions (timed by wall clock, independent of cycleSpeed)
+let timeTween = null; // { from, delta, target, start, dur, ease, kind, resumeCycle }
+let camTween = null;  // polar azimuth + radius/height/target, start, dur
 
 function formatClock(h) {
   const totalMin = Math.floor(((h % 24) + 24) % 24 * 60 + 1e-6) % (24 * 60);
@@ -391,7 +392,10 @@ function phaseName(h) {
 function updateTimeLabels(force = false) {
   if (!force && labelTimer < 0.08) return;
   labelTimer = 0;
-  $('tod').value = state.hour.toFixed(2);
+  // Never write .value while the slider is under the pointer: it fights the drag.
+  if (state.todScrub === null && !(timeTween && timeTween.kind === 'scrub')) {
+    $('tod').value = state.hour.toFixed(2);
+  }
   $('todOut').textContent = formatClock(state.hour);
   $('phaseOut').textContent = phaseName(state.hour);
 }
@@ -400,11 +404,33 @@ function updateCycleChip() {
   $('cycleChip').classList.toggle('on', state.autoCycle);
 }
 
+// Zero OrbitControls damping inertia so a tween cannot be pulled off-course
+// by residual sphericalDelta once the tween ends.
+function flushControlsDamping() {
+  const damping = controls.enableDamping;
+  controls.enableDamping = false;
+  controls.update();
+  controls.enableDamping = damping;
+}
+
+// Interpolate the camera's azimuth in polar coordinates around controls.target:
+// a linear lerp of positions cuts across the circle's chord and dives toward the
+// target at large azimuth changes.
 function startCameraTween(toPos, toTarget, dur = 2.2) {
+  flushControlsDamping();
+  const fx = camera.position.x - controls.target.x;
+  const fz = camera.position.z - controls.target.z;
+  const tx = toPos.x - toTarget.x;
+  const tz = toPos.z - toTarget.z;
+  const fromAz = Math.atan2(fz, fx);
   camTween = {
-    fromPos: camera.position.clone(),
+    fromAz,
+    deltaAz: angleDiff(Math.atan2(tz, tx), fromAz),
+    fromRadius: Math.hypot(fx, fz),
+    toRadius: Math.hypot(tx, tz),
+    fromY: camera.position.y,
+    toY: toPos.y,
     fromTarget: controls.target.clone(),
-    toPos: toPos.clone(),
     toTarget: toTarget.clone(),
     start: performance.now(),
     dur,
@@ -418,25 +444,85 @@ function resetCamera(smooth = true) {
   const toTarget = new THREE.Vector3(0, 15.8, 0);
   if (!smooth) {
     camTween = null;
-    camera.position.copy(toPos);
     controls.target.copy(toTarget);
+    // Start already on the canonical azimuth schedule, otherwise autoCamera
+    // spends the first seconds chasing it and the Sun appears to dart right.
+    const want = desiredCameraAzimuth(state.hour);
+    const radius = Math.hypot(toPos.x - toTarget.x, toPos.z - toTarget.z);
+    camera.position.set(
+      toTarget.x - Math.sin(want) * radius,
+      toPos.y,
+      toTarget.z - Math.cos(want) * radius
+    );
     controls.update();
   } else {
     startCameraTween(toPos, toTarget, 1.4);
   }
 }
 
-// Preset time switch: set the hour directly (never run the Sun/Moon backwards
-// or fast-forward 18 hours through midnight), then glide the camera smoothly
-// to the natural framing for that hour.
+const easeOutCubic = (s) => 1 - Math.pow(1 - s, 3);
+
+function wrapHour(h) {
+  return ((h % 24) + 24) % 24;
+}
+function shortestHourDelta(from, to) {
+  const raw = wrapHour(to - from);
+  return raw > 12 ? raw - 24 : raw;
+}
+
+// Single source of truth for animated time: state.hour is advanced every frame
+// from this tween; all lighting/sky/water/uniforms are derived from it in animate().
+// Restarting cancels any previous tween (no accumulated targets).
+function startTimeTween(targetHour, opts = {}) {
+  const {
+    dur = 2.0,
+    forwardOnly = true,
+    ease = easeInOutCubic,
+    resumeCycle = null,
+    kind = 'preset',
+  } = opts;
+  targetHour = wrapHour(targetHour);
+  const raw = wrapHour(targetHour - state.hour);
+  const delta = forwardOnly ? raw : (raw > 12 ? raw - 24 : raw);
+
+  if (Math.abs(delta) < 0.001) {
+    timeTween = null;
+    state.hour = targetHour;
+    if (resumeCycle !== null) state.autoCycle = resumeCycle;
+    computeCelestials(state.hour);
+    applyCelestialLighting();
+    updateTimeLabels(true);
+    refreshEnvironment();
+    return;
+  }
+
+  if (resumeCycle !== null) state.autoCycle = false;
+  timeTween = {
+    from: state.hour,
+    delta,
+    target: targetHour,
+    start: performance.now(),
+    dur,
+    ease,
+    kind,
+    resumeCycle,
+  };
+}
+
+// Preset / N-key switch: animate time forward along the 24-hour circle (Sun and
+// Moon never run backwards), and glide the camera along its polar azimuth arc
+// to the natural framing for the chosen hour.
 function goToHour(targetHour, frameBody = true, cameraDurMax = 4.0) {
-  targetHour = ((targetHour % 24) + 24) % 24;
+  targetHour = wrapHour(targetHour);
+  const resumeCycle = state.autoCycle;
   state.todScrub = null;
-  state.hour = targetHour;
-  computeCelestials(state.hour);
-  applyCelestialLighting();
-  updateTimeLabels(true);
-  refreshEnvironment();
+  startTimeTween(targetHour, {
+    dur: 2.0,
+    forwardOnly: true,
+    ease: easeInOutCubic,
+    resumeCycle,
+    kind: 'preset',
+  });
 
   if (frameBody) {
     const offX = camera.position.x - controls.target.x;
@@ -457,12 +543,31 @@ $('tod').addEventListener('input', (e) => {
   if (state.todScrub === null) $('tod').dataset.resumeCycle = state.autoCycle ? '1' : '0';
   state.todScrub = +e.target.value;
   state.autoCycle = false;
+  const diff = shortestHourDelta(state.hour, state.todScrub);
+  // easeOutCubic on continuous re-targeting avoids the zero-velocity stall of
+  // restarting easeInOutCubic on every pointermove event.
+  startTimeTween(state.todScrub, {
+    dur: THREE.MathUtils.clamp(0.4 + Math.abs(diff) * 0.06, 0.4, 0.8),
+    forwardOnly: false,
+    ease: easeOutCubic,
+    resumeCycle: null,
+    kind: 'scrub',
+  });
   updateCycleChip();
 });
 $('tod').addEventListener('change', () => {
   if (state.todScrub === null) return;
+  const target = state.todScrub;
+  const resumeCycle = $('tod').dataset.resumeCycle === '1';
   state.todScrub = null;
-  state.autoCycle = $('tod').dataset.resumeCycle === '1';
+  const diff = shortestHourDelta(state.hour, target);
+  startTimeTween(target, {
+    dur: THREE.MathUtils.clamp(0.4 + Math.abs(diff) * 0.06, 0.4, 0.8),
+    forwardOnly: false,
+    ease: easeInOutCubic,
+    resumeCycle,
+    kind: 'scrub',
+  });
   updateCycleChip();
 });
 
@@ -473,8 +578,9 @@ document.querySelectorAll('.chip[data-tod]').forEach((el) => {
 });
 
 $('cycleChip').addEventListener('click', () => {
-  state.autoCycle = !state.autoCycle;
+  timeTween = null;
   state.todScrub = null;
+  state.autoCycle = !state.autoCycle;
   updateCycleChip();
 });
 
@@ -577,7 +683,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyR') resetCamera(true);
   if (e.code === 'KeyM') { oceanSound.toggle(); updateSoundChip(); }
   if (e.code === 'KeyN') {
-    const next = TIME_PRESETS.find((p) => p > state.hour + 0.05) ?? TIME_PRESETS[0];
+    const from = timeTween ? timeTween.target : state.hour;
+    const next = TIME_PRESETS.find((p) => p > from + 0.05) ?? TIME_PRESETS[0];
     goToHour(next, true);
   }
 });
@@ -616,7 +723,6 @@ function animate() {
   requestAnimationFrame(animate);
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.05);
-  const tweenDt = Math.min(rawDt, 0.5);
   const nowMs = performance.now();
   if (!state.paused) simTime += dt;
   const t = simTime;
@@ -625,41 +731,58 @@ function animate() {
   let timeChanged = false;
   let forceLabels = false;
 
-  // 1. Smooth slider follow
-  if (state.todScrub !== null) {
-    let diff = ((state.todScrub - state.hour) % 24 + 24) % 24;
-    if (diff > 12) diff -= 24;
-    if (Math.abs(diff) < 0.004) {
-      state.hour = ((state.todScrub % 24) + 24) % 24;
-      state.todScrub = null;
+  // 1. Time tween (presets / N / slider follow / release); autoCycle is paused
+  // while a tween runs so it never pulls state.hour off course.
+  if (timeTween) {
+    const s = Math.min((nowMs - timeTween.start) / (timeTween.dur * 1000), 1);
+    const e = timeTween.ease(s);
+    state.hour = wrapHour(timeTween.from + timeTween.delta * e);
+    if (s >= 1) {
+      const finished = timeTween;
+      timeTween = null;
+      state.hour = finished.target;
       forceLabels = true;
-    } else {
-      state.hour = ((state.hour + diff * (1 - Math.exp(-tweenDt * 9))) % 24 + 24) % 24;
+      if (finished.resumeCycle !== null) {
+        state.autoCycle = finished.resumeCycle;
+        updateCycleChip();
+      }
     }
     timeChanged = true;
   } else if (state.autoCycle && !state.paused) {
     // 2. Continuous day/night cycle
-    state.hour = (state.hour + (dt * state.cycleSpeed * 24) / DAY_LENGTH_SEC) % 24;
+    state.hour = wrapHour(state.hour + (dt * state.cycleSpeed * 24) / DAY_LENGTH_SEC);
     timeChanged = true;
   }
 
   if (timeChanged) {
     computeCelestials(state.hour);
     applyCelestialLighting();
-    updateTimeLabels(forceLabels || state.todScrub !== null);
-    if ((Math.abs(sunDir.y - lastEnvSunH) > 0.020 || Math.abs(moonDir.y - lastEnvMoonY) > 0.030) && nowMs - lastEnvMs > 750) {
-      refreshEnvironment();
-    }
+    updateTimeLabels(forceLabels);
+    // During a time tween refresh PMREM frequently (no 750 ms steps); outside
+    // tweens keep the original altitude-delta throttle.
+    const envDue = timeTween
+      ? nowMs - lastEnvMs > 100
+      : (Math.abs(sunDir.y - lastEnvSunH) > 0.020 || Math.abs(moonDir.y - lastEnvMoonY) > 0.030) && nowMs - lastEnvMs > 750;
+    if (envDue || forceLabels) refreshEnvironment();
   }
 
-  // Camera transitions
+  // Camera transitions: polar azimuth arc (constant-radius orbit, no chord dive)
   if (camTween) {
     const s = Math.min((nowMs - camTween.start) / (camTween.dur * 1000), 1);
     const e = easeInOutCubic(s);
-    camera.position.lerpVectors(camTween.fromPos, camTween.toPos, e);
+    const a = camTween.fromAz + camTween.deltaAz * e;
+    const r = THREE.MathUtils.lerp(camTween.fromRadius, camTween.toRadius, e);
     controls.target.lerpVectors(camTween.fromTarget, camTween.toTarget, e);
+    camera.position.set(
+      controls.target.x + Math.cos(a) * r,
+      THREE.MathUtils.lerp(camTween.fromY, camTween.toY, e),
+      controls.target.z + Math.sin(a) * r
+    );
     camera.lookAt(controls.target);
-    if (s >= 1) camTween = null;
+    if (s >= 1) {
+      camTween = null;
+      flushControlsDamping();
+    }
   } else {
     // Slow panoramic azimuth schedule: Sun/Moon rise on the left and set on the
     // right across the frame, gentle twilight handoffs, fixed horizon/pitch.
@@ -730,14 +853,15 @@ window.__ocean = {
   desiredCameraAzimuth,
   goToHour,
   setHour(h) {
-    state.hour = ((h % 24) + 24) % 24;
+    timeTween = null;
+    state.hour = wrapHour(h);
     state.todScrub = null;
     computeCelestials(state.hour);
     applyCelestialLighting();
     updateTimeLabels(true);
     refreshEnvironment();
   },
-  isTransitioning: () => !!(camTween || state.todScrub !== null),
+  isTransitioning: () => !!(timeTween || camTween || state.todScrub !== null),
 };
 
 animate();

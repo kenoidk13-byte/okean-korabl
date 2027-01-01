@@ -56,7 +56,10 @@ void main() {
   vec2 ndc = vClip.xy / vClip.w;
   vec4 view = uInvProj * vec4(ndc, 1.0, 1.0);
   vec3 d = normalize(uCamRot * normalize(view.xyz / view.w));
-  if (d.y <= -0.002) discard; // only above the sea horizon
+  if (d.y <= -0.002) discard; // skip rays below the sea horizon
+  // Smoothly fade the additive haze in just above the geometric horizon: a hard
+  // cutoff here drew a second horizontal line a few pixels over the ocean rim.
+  float horizonFade = smoothstep(-0.002, 0.014, d.y);
 
   vec3 L = normalize(uSunDir);
   vec3 M = normalize(uMoonDir);
@@ -108,7 +111,7 @@ void main() {
     col += vec3(0.62, 0.74, 1.0) * min(moonPhase * 0.012, 0.06) * moonVis;
   }
 
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col * horizonFade, 1.0);
 }
 `;
 
