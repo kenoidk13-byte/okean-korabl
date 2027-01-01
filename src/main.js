@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20261231_starcat';
-import { createOcean } from './ocean.js';
-import { createInstancing } from './instancing.js';
+import { createSky, skyPaletteJS, skyMoonVisJS } from './sky.js?v=20270101_scattering';
+import { createVolumetricLighting } from './volumetric.js?v=20270101_volumetric';
+import { createOcean } from './ocean.js?v=20270101_water_optics';
+import { createPlanarReflection } from './waterReflection.js?v=20270101_water_optics';
+import { createGerstnerSimulation } from './gerstnerSim.js?v=20270101_gerstner_sim';
+import { createInstancing } from './instancing.js?v=20270101_feather_glsl';
 import { createPostFX } from './postfx.js';
 import { createOceanSound } from './sound.js';
 
@@ -97,14 +100,23 @@ scene.add(fill);
 const sky = createSky();
 scene.add(sky.mesh);
 
+const volumetric = createVolumetricLighting({ sunDir, moonDir, sunColor });
+scene.add(volumetric.mesh);
+
 // ---------------------------------------------------------------------------
 // World (open ocean — no ship, no rocks, no debris)
 // ---------------------------------------------------------------------------
 const ocean = createOcean({ sunDir, sunColor });
 scene.add(ocean.mesh);
 
+const gerstner = createGerstnerSimulation();
+if (ocean.setGerstnerSim) ocean.setGerstnerSim(gerstner, 1.0);
+
 const inst = createInstancing();
 scene.add(inst.group);
+
+const planarReflection = createPlanarReflection({ resolutionScale: 0.5, maxSize: 1024 });
+planarReflection.setSize(window.innerWidth, window.innerHeight);
 
 const oceanSound = createOceanSound();
 
@@ -114,13 +126,30 @@ const postfx = createPostFX(renderer, scene, camera);
 // Celestial mechanics (North Atlantic, latitude 41.7° N, spring).
 // World azimuth rotated so sunset happens straight ahead of the default view.
 // ---------------------------------------------------------------------------
-const LAT = THREE.MathUtils.degToRad(41.7);
-const SUN_DEC = THREE.MathUtils.degToRad(10.5);
+const LOCATION = { latitude: 41.7, longitude: -70.0, dayOfYear: 108 }; // North Atlantic, 18 April
+const LAT = THREE.MathUtils.degToRad(LOCATION.latitude);
+// Cooper's equation: real solar declination from the calendar date
+// (dayOfYear 108 -> +10.51°, preserving the approved solar arc).
+const SUN_DEC = THREE.MathUtils.degToRad(23.45) *
+  Math.sin(THREE.MathUtils.degToRad((360 * (284 + LOCATION.dayOfYear)) / 365));
 const MOON_DEC = THREE.MathUtils.degToRad(-28.0);
 const MOON_HA_OFFSET = 3.011; // moon near meridian (full moon) around 00:30 local
-const H0 = Math.acos(-Math.tan(LAT) * Math.tan(SUN_DEC));
+
+function sunAltitudeSin(hour) {
+  const H = ((hour - 12) / 12) * Math.PI;
+  return Math.sin(LAT) * Math.sin(SUN_DEC) + Math.cos(LAT) * Math.cos(SUN_DEC) * Math.cos(H);
+}
+function hourAngleForAltitude(altDeg) {
+  const h = THREE.MathUtils.degToRad(altDeg);
+  const c = (Math.sin(h) - Math.sin(LAT) * Math.sin(SUN_DEC)) / (Math.cos(LAT) * Math.cos(SUN_DEC));
+  return Math.acos(THREE.MathUtils.clamp(c, -1, 1));
+}
+const H0 = hourAngleForAltitude(0);
+const H_CIVIL = hourAngleForAltitude(-6); // civil twilight: solar center 6° below horizon
 const SUNRISE_H = 12 - (H0 * 12) / Math.PI;
 const SUNSET_H = 12 + (H0 * 12) / Math.PI;
+const CIVIL_DAWN_H = 12 - (H_CIVIL * 12) / Math.PI;
+const CIVIL_DUSK_H = 12 + (H_CIVIL * 12) / Math.PI;
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
 function celestialLocal(hourAngle, dec, out) {
@@ -220,6 +249,9 @@ function applyCelestialLighting() {
   const dusk = sstep(state.hour, 10.5, 14.5);
   sky.setDusk(dusk);
   ocean.setDusk(dusk);
+  volumetric.setSun(sunDir, sunColor);
+  volumetric.setMoonDir(moonDir);
+  volumetric.setDusk(dusk);
 
   // Foam lighting: continuous sky luminance + warm sun tint + faint moonlight
   const lumH = 0.2126 * pal.horizon[0] + 0.7152 * pal.horizon[1] + 0.0722 * pal.horizon[2];
@@ -236,6 +268,7 @@ function applyCelestialLighting() {
   );
 
   ocean.setSun(sunDir, oceanSunColor);
+  inst.setSun(sunDir, sunColor);
   ocean.setLighting({ moonDir, dayFactor: sstep(sunH, -0.06, 0.30), moonStrength, foamLight: foamLightCol });
   // Birds return to roost around sunset and never fly at night; appear after sunrise
   inst.setDayActivity(sstep(sunH, -0.015, 0.13));
@@ -285,12 +318,15 @@ function formatClock(h) {
 }
 
 function phaseName(h) {
-  // Four clear phases tied to the solar arc; night begins after dusk fades
-  // and ends at first light.
-  if (h < 11.5) return currentSunH < -0.12 ? 'ночь' : 'утро';
-  if (h < 17.4) return 'день';
-  if (h < 20.3) return 'вечер';
-  return 'ночь';
+  // Phases derived from actual solar altitude and civil twilight (-6°),
+  // so labels track the astronomical arc rather than fixed clock cutoffs.
+  const deg = Math.asin(THREE.MathUtils.clamp(sunAltitudeSin(h), -1, 1)) * 180 / Math.PI;
+  const morning = h < 12;
+  if (deg < -12) return 'ночь';
+  if (deg < 0) return morning ? 'рассвет' : 'сумерки';
+  if (deg < 6) return morning ? 'рассвет' : 'закат';
+  if (deg < 18) return morning ? 'утро' : 'золотой час';
+  return 'день';
 }
 
 function updateTimeLabels(force = false) {
@@ -510,6 +546,7 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
   postfx.setSize(w, h);
+  planarReflection.setSize(w, h);
 });
 
 // ---------------------------------------------------------------------------
@@ -618,15 +655,21 @@ function animate() {
     controls.update();
   }
 
+  gerstner.update(dt);
+  if (ocean.setGerstnerSim) ocean.setGerstnerSim(gerstner, 1.0);
   ocean.setTime(t);
   sky.setTime(t);
   sky.mesh.position.copy(camera.position);
   camera.updateMatrixWorld();
   sky.updateCamera(camera);
+  volumetric.setTime(t);
+  volumetric.updateCamera(camera);
 
   inst.update(dt, t, camera, anchorPos);
   const curInst = inst.getTotalInstances();
   if (curInst !== lastInstCount) { lastInstCount = curInst; syncInstCount(); }
+  planarReflection.update(renderer, camera, inst.group);
+  ocean.setPlanarReflection(planarReflection);
   const nightF = 1 - sstep(currentSunH, -0.19, -0.035);
   oceanSound.update(dt, {
     sunH: currentSunH,
@@ -663,6 +706,8 @@ function animate() {
           renderer.setSize(window.innerWidth, window.innerHeight);
           postfx.setSize(window.innerWidth, window.innerHeight);
         }
+        volumetric.setQuality(volumetric.uniforms.uStepCount.value > 8 ? 8 : 6);
+        if (ocean.setSimCount) ocean.setSimCount(Math.max(4, ocean.uniforms.uSimCount.value - 2));
         lowFpsStreak = 0;
         qualityCooldown = 2.0;
       }
@@ -672,7 +717,10 @@ function animate() {
 }
 
 window.__ocean = {
-  state, camera, controls, sunDir, moonDir, postfx, renderer, ocean, sky, inst, oceanSound,
+  state, camera, controls, sunDir, moonDir, postfx, renderer, ocean, sky, volumetric, inst, oceanSound, gerstner, planarReflection,
+  location: LOCATION,
+  civilTwilight: { sunrise: SUNRISE_H, sunset: SUNSET_H, dawn: CIVIL_DAWN_H, dusk: CIVIL_DUSK_H },
+  sunAltitudeAt(h) { return Math.asin(THREE.MathUtils.clamp(sunAltitudeSin(h), -1, 1)) * 180 / Math.PI; },
   goToHour,
   setHour(h) {
     state.hour = ((h % 24) + 24) % 24;

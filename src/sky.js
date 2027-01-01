@@ -91,114 +91,7 @@ export function skyPaletteJS(sunH) {
   return { zenith, horizon, warm, warmW };
 }
 
-// Realistic star field baked once into a linear half-float equirectangular
-// texture: uniform spherical positions + galactic-plane concentration,
-// power-law visual magnitudes (few bright, thousands of faint), spectral
-// colors and a small Gaussian point-spread. No cube seams or grid patterns.
-function buildStarTexture() {
-  const W = 4096, H = 2048;
-  const { toHalfFloat, fromHalfFloat } = THREE.DataUtils;
-  const data = new Uint16Array(W * H * 4);
-  const ONE = toHalfFloat(1);
 
-  let seed = 0x4b1d2026;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const gauss = () => Math.sqrt(-2 * Math.log(Math.max(rnd(), 1e-7))) * Math.cos(6.283185307 * rnd());
-
-  // Galactic coordinate basis (same as GLSL below)
-  const gn = [0.70, 0.35, 0.62];
-  const gnLen = Math.hypot(...gn);
-  const N = [gn[0] / gnLen, gn[1] / gnLen, gn[2] / gnLen];
-  const uLen = Math.hypot(N[2], N[0]);
-  const U = [-N[2] / uLen, 0, N[0] / uLen];
-  const V = [
-    N[1] * U[2] - N[2] * U[1],
-    N[2] * U[0] - N[0] * U[2],
-    N[0] * U[1] - N[1] * U[0],
-  ];
-
-  // Spectral classes: blue-white -> white -> yellow-white -> warm -> orange-red
-  const SPECTRA = [
-    [0.08, 0.74, 0.84, 1.00],
-    [0.20, 0.88, 0.92, 1.00],
-    [0.28, 0.97, 0.97, 1.00],
-    [0.24, 1.00, 0.97, 0.90],
-    [0.14, 1.00, 0.83, 0.63],
-    [0.06, 1.00, 0.64, 0.44],
-  ];
-
-  function splat(cx, cy, lum, tr, tg, tb, sigma) {
-    const ir = Math.ceil(sigma * 2.6);
-    const inv2s2 = 1 / (2 * sigma * sigma);
-    for (let dy = -ir; dy <= ir; dy++) {
-      const y = Math.round(cy) + dy;
-      if (y < 0 || y >= H) continue;
-      for (let dx = -ir; dx <= ir; dx++) {
-        const w = Math.exp(-(dx * dx + dy * dy) * inv2s2);
-        if (w < 0.01) continue;
-        let x = (Math.round(cx) + dx) % W;
-        if (x < 0) x += W;
-        const idx = (y * W + x) * 4;
-        const e = lum * w;
-        data[idx] = toHalfFloat(fromHalfFloat(data[idx]) + e * tr);
-        data[idx + 1] = toHalfFloat(fromHalfFloat(data[idx + 1]) + e * tg);
-        data[idx + 2] = toHalfFloat(fromHalfFloat(data[idx + 2]) + e * tb);
-        data[idx + 3] = ONE;
-      }
-    }
-  }
-
-  const COUNT = 16000;
-  for (let i = 0; i < COUNT; i++) {
-    let x, y, z;
-    if (rnd() < 0.52) {
-      // Galactic plane concentration: gaussian latitude, uniform longitude
-      const lon = rnd() * 6.283185307;
-      const lat = gauss() * 0.15;
-      const cl = Math.cos(lat), sl = Math.sin(lat);
-      const c = Math.cos(lon), s = Math.sin(lon);
-      for (let k = 0; k < 3; k++) {
-        const v = cl * c * U[k] + cl * s * V[k] + sl * N[k];
-        if (k === 0) x = v; else if (k === 1) y = v; else z = v;
-      }
-    } else {
-      // Uniform on sphere
-      const sz = 2 * rnd() - 1, lon = rnd() * 6.283185307;
-      const r = Math.sqrt(Math.max(0, 1 - sz * sz));
-      x = r * Math.cos(lon); y = sz; z = r * Math.sin(lon);
-    }
-
-    const u = Math.atan2(z, x) / 6.283185307 + 0.5;
-    const v = Math.asin(Math.max(-1, Math.min(1, y))) / Math.PI + 0.5;
-    const px = u * W, py = v * H;
-
-    // Cumulative star count N(<m) ~ 10^(0.52 m): mostly faint pinpoints,
-    // only a handful of bright landmarks across the whole dome.
-    const mag = Math.max(0.3, 6.6 + Math.log10(Math.max(rnd(), 1e-6)) / 0.52);
-    const lum = 3.00 * Math.pow(10, -0.48 * (mag - 0.5));
-
-    let sp = rnd(), tr = 1, tg = 1, tb = 1;
-    for (const s of SPECTRA) {
-      if (sp < s[0]) { tr = s[1]; tg = s[2]; tb = s[3]; break; }
-      sp -= s[0];
-    }
-    const sigma = mag < 2.0 ? 1.05 : mag < 3.5 ? 0.90 : 0.75;
-    splat(px, py, lum, tr, tg, tb, sigma);
-  }
-
-  const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.HalfFloatType);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.minFilter = THREE.LinearFilter; // no mipmaps -> no seam derivative artifacts
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
 
 function glslRamp(name, stops, isScalar = false) {
   const fmt = (v) => (isScalar ? `${v.toFixed(4)}` : `vec3(${v.map((x) => x.toFixed(4)).join(',')})`);
@@ -219,7 +112,6 @@ function glslRamp(name, stops, isScalar = false) {
 export const SKY_GLSL = /* glsl */ `
 uniform sampler2D uMoonTex;
 uniform float uMoonTexReady;
-uniform sampler2D uStarTex;
 
 float skyHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -284,6 +176,33 @@ ${glslRamp('skyWarmWRamp', WARM_W, true)}
 
 float skyMoonVis(float sunH, float moonY) {
   return smoothstep(0.0, 0.10, moonY) * (1.0 - smoothstep(-0.06, 0.14, sunH));
+}
+
+// ---- Physical single-scattering basis: Rayleigh + Mie ----
+// Sea-level Rayleigh scattering coefficients (5.8, 13.5, 33.1)e-6 m^-1,
+// normalized to the blue channel (lambda^-4 wavelength dependence).
+const vec3 SKY_BETA_R = vec3(0.1752, 0.4079, 1.0);
+const float SKY_MIE_G = 0.76; // aerosol anisotropy (Henyey-Greenstein)
+
+// Kasten-Young relative optical air mass for a view/sun elevation sine.
+float skyAirMass(float mu) {
+  float m = clamp(mu, 0.015, 1.0);
+  return 1.0 / (m + 0.50572 * pow(m + 6.07995, -1.6364));
+}
+
+// Wavelength-dependent Rayleigh transmittance along view + sun slant paths.
+// Normalized to stay luminance-neutral: it reshapes the spectrum rather than
+// changing overall exposure, so the approved marine palette is preserved.
+vec3 skyRayleighTint(float sunH, float up) {
+  float tau = (skyAirMass(up) + skyAirMass(sunH)) * 0.22;
+  vec3 trans = exp(-SKY_BETA_R * tau);
+  return trans / max(dot(trans, vec3(0.33333)), 1e-4);
+}
+
+// Henyey-Greenstein Mie phase function for forward aerosol scattering.
+float skyMiePhase(float cosTheta) {
+  float g2 = SKY_MIE_G * SKY_MIE_G;
+  return (1.0 - g2) / (12.5663706 * pow(1.0 + g2 - 2.0 * SKY_MIE_G * cosTheta, 1.5));
 }
 
 vec3 skyHorizonBase(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
@@ -357,55 +276,77 @@ vec3 skyAtmosphere(vec3 dir, vec3 sunDir, vec3 moonDir, float time) {
     col += vec3(0.014, 0.021, 0.036) * pow(moonDot, 420.0) * haloK;
     col += vec3(0.024, 0.035, 0.060) * pow(moonDot, 1100.0) * haloK;
   }
+
+  // Rayleigh spectral extinction on long slant paths (red survives, blue scatters
+  // out) and Mie forward-scattering aureole, blended gently into the marine ramp.
+  vec3 rayTint = skyRayleighTint(sunH, up);
+  col *= mix(vec3(1.0), rayTint, 0.14 * smoothstep(-0.14, 0.10, sunH));
+  float mie = skyMiePhase(sunDot);
+  float mieW = smoothstep(-0.06, 0.04, sunH) * (1.0 - smoothstep(0.15, 0.55, sunH));
+  col += skyWarmRamp(max(sunH, 0.0)) * (mie - 0.12) * 0.016 * mieW * duskK * (0.4 + 0.6 * exp(-up * 8.0));
   return col;
 }
 
-// Realistic night sky: catalog star map on the sphere + faint structured
-// Milky Way with dark dust rifts, atmospheric extinction and scintillation.
-vec3 skyStars(vec3 d, float sunH, float time) {
+// Spherical point stars: cube-face cell lookup + exact 3D angular distance on sphere.
+// px (pixel footprint from fwidth) is computed in uniform control flow by caller.
+vec3 skyStars(vec3 d, float sunH, float time, float px) {
   float dark = 1.0 - smoothstep(-0.18, -0.035, sunH);
-  if (dark <= 0.002 || d.y <= 0.012) return vec3(0.0);
+  if (dark <= 0.002 || d.y <= 0.015) return vec3(0.0);
 
-  vec3 galN = normalize(vec3(0.70, 0.35, 0.62));
-  float galLat = asin(clamp(dot(d, galN), -1.0, 1.0));
-  vec3 galU = normalize(cross(galN, vec3(0.0, 1.0, 0.0)));
-  vec3 galV = cross(galN, galU);
-  float galLon = atan(dot(d, galV), dot(d, galU));
-  float band = exp(-pow(galLat / 0.17, 2.0));
+  vec3 ad = abs(d);
+  vec2 uv;
+  vec3 axisU, axisV, axisN;
+  if (ad.x >= ad.y && ad.x >= ad.z) {
+    float sx = d.x >= 0.0 ? 1.0 : -1.0;
+    axisN = vec3(sx, 0.0, 0.0); axisU = vec3(0.0, 0.0, 1.0); axisV = vec3(0.0, 1.0, 0.0);
+    uv = vec2(d.z, d.y) / ad.x;
+  } else if (ad.y >= ad.z) {
+    float sy = d.y >= 0.0 ? 1.0 : -1.0;
+    axisN = vec3(0.0, sy, 0.0); axisU = vec3(1.0, 0.0, 0.0); axisV = vec3(0.0, 0.0, 1.0);
+    uv = vec2(d.x, d.z) / ad.y;
+  } else {
+    float sz = d.z >= 0.0 ? 1.0 : -1.0;
+    axisN = vec3(0.0, 0.0, sz); axisU = vec3(1.0, 0.0, 0.0); axisV = vec3(0.0, 1.0, 0.0);
+    uv = vec2(d.x, d.y) / ad.z;
+  }
 
-  // Granular Milky Way glow and its dark dust lanes
-  float mwTex = skyCloudFbm(vec2(galLon * 2.6, galLat * 9.0) + vec2(3.1, 1.7)) * 0.65
-              + skyCloudFbm(vec2(galLon * 6.2, galLat * 19.0) + vec2(8.3, 5.1)) * 0.35;
-  float rift = smoothstep(0.40, 0.64, skyCloudFbm(vec2(galLon * 3.6 + galLat * 1.8, galLat * 13.0) + vec2(1.4, 9.2)));
-  float mw = band * smoothstep(0.26, 0.70, mwTex) * (1.0 - 0.70 * rift);
-  float core = exp(-pow(galLon / 0.75, 2.0)) * exp(-pow(galLat / 0.13, 2.0)) * (1.0 - 0.60 * rift);
-  vec3 milkyWay = (vec3(0.0024, 0.0027, 0.0033) * mw
-                 + vec3(0.0030, 0.0024, 0.0017) * core)
-                * dark * smoothstep(0.02, 0.14, d.y);
+  const float CELLS = 46.0; // cells per face half-width -> ~65k cells on full sphere
+  vec2 p = uv * CELLS + vec2(11.3, 7.7);
+  vec2 cell = floor(p);
+  float h0 = skyHash(cell + axisN.xy * 13.1 + axisN.z * 29.7);
+  if (h0 > 0.24) return vec3(0.0); // sparse occupancy -> random, non-grid pattern
 
-  // Uniform spherical star catalog (equirectangular, no cube seams or grid)
-  vec2 suv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5,
-                  asin(clamp(d.y, -1.0, 1.0)) / 3.14159265 + 0.5);
-  vec3 starCol = texture2D(uStarTex, suv).rgb;
-  if (max(max(starCol.r, starCol.g), starCol.b) <= 0.0004) return milkyWay;
+  float r1 = skyHash(cell + 17.3 + axisN.z * 5.1);
+  float r2 = skyHash(cell + 41.9 + axisN.y * 3.7);
+  float r3 = skyHash(cell + 73.1 + axisN.x * 2.3);
 
-  // Per-star scintillation: calm at zenith, lively near the sea horizon
-  vec2 blk = floor(suv * vec2(1024.0, 512.0));
-  float h1 = skyHash(blk), h2 = skyHash(blk + vec2(37.3, 19.7));
-  float sc = sin(time * (1.7 + 4.0 * h1) + h2 * 62.8)
-           + 0.45 * sin(time * (4.3 + 7.0 * h2) + h1 * 41.3);
-  float scint = 0.015 + 0.22 * (1.0 - smoothstep(0.03, 0.40, d.y));
-  float tw = clamp(1.0 + scint * sc * 0.55, 0.65, 1.35);
+  // Star center kept well inside its cell -> never clipped at cell or cube-face edges
+  vec2 jitter = (vec2(r1, r2) - 0.5) * 0.52;
+  vec2 starUV = (cell - vec2(11.3, 7.7) + 0.5 + jitter) / CELLS;
+  vec3 starDir = normalize(axisN + axisU * starUV.x + axisV * starUV.y);
+  float ang = length(d - starDir);
+  float rPix = ang / px;
 
-  // Interstellar dust dims stars inside the galactic dust rifts
-  float dust = 1.0 - 0.62 * rift * band;
+  // Power-law brightness: many faint pinpoints, few bright stars.
+  // Peak stays below bloom threshold -> crisp points, no blobby halos.
+  float mag = pow(r3, 9.5);
+  float core = exp(-rPix * rPix * 24.0);
+  // Subtle scintillation: calmer at zenith, a bit livelier near horizon.
+  float scint = 0.015 + 0.10 * (1.0 - smoothstep(0.05, 0.45, d.y));
+  float tw = 1.0 + scint * (sin(time * (1.4 + 2.6 * r1) + r2 * 62.8)
+                          + 0.35 * sin(time * (3.7 + 4.2 * r2) + r3 * 41.3));
+  tw = clamp(tw, 0.78, 1.22);
 
-  // Airmass extinction and reddening toward the horizon
+  // Color temperature: mostly neutral white, some warm / bluish
+  vec3 tint = mix(vec3(1.0, 0.86, 0.70), vec3(0.82, 0.90, 1.0), smoothstep(0.2, 0.8, fract(r1 * 7.3)));
+  tint = mix(vec3(1.0), tint, 0.55);
+
+  // Atmospheric extinction + slight reddening near horizon (airmass).
   float airmass = 1.0 / max(d.y + 0.06, 0.06);
-  float extinct = exp(-0.28 * (airmass - 1.0)) * smoothstep(0.006, 0.055, d.y);
-  vec3 tint = mix(vec3(1.0), vec3(1.0, 0.74, 0.52), (1.0 - smoothstep(0.03, 0.25, d.y)) * 0.72);
-
-  return milkyWay + starCol * tint * (tw * dark * extinct * dust);
+  float extinct = exp(-0.24 * (airmass - 1.0)) * smoothstep(0.012, 0.10, d.y);
+  tint = mix(tint, tint * vec3(1.0, 0.80, 0.62), (1.0 - smoothstep(0.03, 0.22, d.y)) * 0.55);
+  float amp = (0.012 + 0.92 * mag) * tw * dark * extinct;
+  return tint * core * amp;
 }
 
 vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) {
@@ -495,6 +436,9 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
     // Gentle diffuse glow toward the sun, no hard rim
     veilCol += mix(vec3(0.25, 0.12, 0.05), vec3(0.10, 0.10, 0.10), day)
              * pow(sunDot, 3.0) * sunUp;
+    // Forward Mie silver lining on cloud edges turned toward the sun
+    veilCol += mix(vec3(0.35, 0.18, 0.07), vec3(0.16, 0.16, 0.16), day)
+             * min(skyMiePhase(sunDot), 1.2) * 0.05 * sunUp;
     veilCol += vec3(0.004, 0.006, 0.010) * night * moonVis * pow(moonDot, 6.0);
 
     if (withBodies) col = mix(col, veilCol, cloud);
@@ -502,7 +446,7 @@ vec3 skyColor(vec3 dir, vec3 sunDir, vec3 moonDir, float time, bool withBodies) 
 
   // Stars (night/twilight only, occluded by clouds, fade out smoothly with dawn)
   if (withBodies) {
-    col += skyStars(d, sunH, time) * (1.0 - cloud);
+    col += skyStars(d, sunH, time, px) * (1.0 - cloud);
   }
 
   return col;
@@ -572,7 +516,6 @@ export function createSky() {
     uCamRot: { value: new THREE.Matrix3() },
     uMoonTex: { value: new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) },
     uMoonTexReady: { value: 0.0 },
-    uStarTex: { value: buildStarTexture() },
   };
   uniforms.uMoonTex.value.needsUpdate = true;
   new THREE.TextureLoader().load('./assets/moon.jpg', (tex) => {

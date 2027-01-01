@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { SKY_GLSL } from './sky.js';
+import { SKY_GLSL } from './sky.js?v=20270101_scattering';
 
 // Single source of truth for Gerstner waves: shared by GLSL and CPU buoyancy.
 // 12 components from long ocean swell (68 m) down to wind chop (1.25 m).
@@ -127,6 +127,10 @@ precision highp float;
 attribute float aCell;
 uniform float uTime;
 uniform float uWaveScale;
+uniform vec2 uSimDir[8];
+uniform vec4 uSimParams[8];
+uniform int uSimCount;
+uniform float uSimStrength;
 varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vCrest;
@@ -157,6 +161,17 @@ void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   disp = wp.xyz;
   ${WAVE_GLSL}
+  // Simulated Gerstner bank: wind-driven spectral components with deep-water
+  // dispersion, integrated over time by gerstnerSim.js (stateful, non-repeating).
+  for (int i = 0; i < 8; i++) {
+    if (i >= uSimCount) break;
+    vec2 sd = uSimDir[i];
+    float k = uSimParams[i].x;
+    float amp0 = uSimParams[i].y;
+    float q0 = uSimParams[i].z / max(k * amp0, 1e-4);
+    float c = sqrt(9.81 / k);
+    addWave(sd, k, amp0 * uSimStrength, q0, c, aCell);
+  }
   vWorldPos = disp;
   vNormal = normalize(cross(binormal, tangent));
   vCrest = disp.y;
@@ -179,6 +194,9 @@ uniform float uMoonStrength;
 uniform float uWaveScale;
 uniform float uFogDensity;
 uniform vec3 uFoamLight;
+uniform sampler2D uPlanarRefl;
+uniform mat4 uReflMatrix;
+uniform float uReflEnabled;
 
 varying vec3 vWorldPos;
 varying vec3 vNormal;
@@ -301,19 +319,38 @@ void main() {
   R = normalize(R);
   vec3 reflection = skyColor(R, L, M, uTime, false) * 0.92;
 
-  // Water body: absorption + subsurface scattering + caustics, scaled by daylight
+  // ---- Snell refraction + optical water volume ----
+  // Air -> water (IOR 1.333): the refracted ray sets the optical path through
+  // the absorbing volume, from which depth-based in-scattered color follows.
+  vec3 T = refract(-V, N, 1.0 / 1.333);
+  float cosT = clamp(-T.y, 0.12, 0.95);
+  float path = (7.0 + max(vCrest, -2.0) * 0.65) / cosT;
+
+  // Wavelength-dependent Beer-Lambert extinction (red absorbed first, blue last)
+  vec3 sigmaA = vec3(0.40, 0.088, 0.030);
+  vec3 trans = exp(-sigmaA * path);
+
+  // Depth-based water color: in-scattered radiance accumulated along the
+  // refracted path, shifting from teal in thin/tilted crests to abyssal blue.
   vec3 deepCol = vec3(0.0018, 0.015, 0.032);
   vec3 shallowCol = vec3(0.005, 0.075, 0.105);
   float slopeTilt = 1.0 - clamp(macroN.y, 0.0, 1.0);
-  float heightT = smoothstep(-1.6, 1.6, vCrest) * 0.55 + slopeTilt * 2.2 + (1.0 - NoV) * 0.25;
-  vec3 body = mix(deepCol, shallowCol, clamp(heightT, 0.0, 1.0));
+  float depthT = clamp((1.0 - trans.g) * 0.95 + slopeTilt * 1.9 + (1.0 - NoV) * 0.22, 0.0, 1.0);
+  vec3 scatter = mix(deepCol, shallowCol, depthT);
 
+  // Real-time refractive caustics: divergence of the refracted ray field
+  // focuses/defocuses light, modulated by two advected interference layers
+  // (no repeating texture), with screen-footprint normalization.
+  vec2 dTdx = dFdx(T.xz) / max(fp.x, 1e-4);
+  vec2 dTdy = dFdy(T.xz) / max(fp.y, 1e-4);
+  float focus = clamp(1.0 + (dTdx.x + dTdy.y) * 3.2, 0.35, 1.85);
   vec2 cuv = vWorldPos.xz * 0.9 + macroN.xz * 1.6;
   float ca1 = skyNoise(cuv + vec2(uTime * 0.32, -uTime * 0.21));
   float ca2 = skyNoise(cuv * 1.7 - vec2(uTime * 0.26, uTime * 0.35));
-  float caustic = pow(clamp(1.0 - abs(ca1 - ca2) * 2.0, 0.0, 1.0), 3.0);
+  float interference = pow(clamp(1.0 - abs(ca1 - ca2) * 2.0, 0.0, 1.0), 3.0);
+  float caustic = clamp(interference * (0.55 + 0.45 * focus) + (focus - 1.0) * 0.22, 0.0, 1.6);
   float bodyDay = clamp(uDayFactor + 0.25 * exp(-uSunDir.y * uSunDir.y * 60.0), 0.0, 1.0);
-  body *= (0.82 + caustic * 0.45) * bodyDay;
+  vec3 body = scatter * (0.80 + caustic * 0.45) * bodyDay;
 
   // Ambient skylight on wave faces + moonlit ambient
   body += vec3(0.012, 0.030, 0.045) * max(macroN.y, 0.0) * bodyDay * 0.9;
@@ -328,6 +365,20 @@ void main() {
   body += vec3(0.08, 0.32, 0.26) * sss * (0.45 + 0.55 * clamp(L.y * 2.5, 0.0, 1.0)) * (0.6 + 0.8 * thinness) * bodyDay;
 
   vec3 col = mix(body, reflection, fres);
+
+  // ---- Planar reflection of above-water geometry (birds) ----
+  // Project the displaced surface point into the mirrored camera and perturb
+  // by the micro-normal so reflected silhouettes ripple with the water.
+  if (uReflEnabled > 0.5) {
+    vec4 rClip = uReflMatrix * vec4(vWorldPos + vec3(N.xz * 0.22, 0.0), 1.0);
+    if (rClip.w > 0.001) {
+      vec2 rUv = rClip.xy / rClip.w * 0.5 + 0.5;
+      if (rUv.x > 0.005 && rUv.x < 0.995 && rUv.y > 0.005 && rUv.y < 0.995) {
+        vec4 planar = texture2D(uPlanarRefl, rUv);
+        col += planar.rgb * planar.a * fres;
+      }
+    }
+  }
 
   // Specular anti-aliasing: slope variance of filtered-out capillary ripples
   // widens the glitter lobes instead of letting sub-pixel normals produce
@@ -425,6 +476,13 @@ export function createOcean({ sunDir, sunColor }) {
     uMoonStrength: { value: 0.0 },
     uFogDensity: { value: 0.00215 },
     uFoamLight: { value: new THREE.Color(0.8, 0.85, 0.9) },
+    uSimDir: { value: Array.from({ length: 8 }, () => new THREE.Vector2(1, 0)) },
+    uSimParams: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0.1, 0, 0, 1)) },
+    uSimCount: { value: 8 },
+    uSimStrength: { value: 0.0 },
+    uPlanarRefl: { value: null },
+    uReflMatrix: { value: new THREE.Matrix4() },
+    uReflEnabled: { value: 0.0 },
   };
 
   const geometry = createGradedGrid(1850, 512, 0.20, 5.0);
@@ -446,6 +504,20 @@ export function createOcean({ sunDir, sunColor }) {
     setTime(t) { uniforms.uTime.value = t; },
     setDusk(v) { uniforms.uDusk.value = v; },
     setWaveScale(s) { uniforms.uWaveScale.value = s; },
+    setGerstnerSim(sim, strength = 1.0) {
+      for (let i = 0; i < 8; i++) {
+        uniforms.uSimDir.value[i].copy(sim.dir[i]);
+        uniforms.uSimParams.value[i].copy(sim.params[i]);
+      }
+      uniforms.uSimCount.value = Math.min(8, sim.count);
+      uniforms.uSimStrength.value = strength;
+    },
+    setSimCount(n) { uniforms.uSimCount.value = Math.max(0, Math.min(8, n | 0)); },
+    setPlanarReflection(refl) {
+      uniforms.uPlanarRefl.value = refl ? refl.texture : null;
+      uniforms.uReflMatrix.value.copy(refl ? refl.matrix : new THREE.Matrix4());
+      uniforms.uReflEnabled.value = refl && refl.enabled ? 1.0 : 0.0;
+    },
     setSun(dir, color) {
       uniforms.uSunDir.value.copy(dir);
       uniforms.uSunColor.value.copy(color);
